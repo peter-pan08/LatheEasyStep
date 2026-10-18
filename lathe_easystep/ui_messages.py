@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 
+from .gcode_utils import localized_cause
 from .model import OpType
 from .translations import TRANSLATIONS
 from .ui_helpers import current_language as _lang, tab_label as _tab
@@ -75,6 +76,12 @@ def format_user_error(handler, exc: Exception, *, fallback_title: str = "") -> s
     detail = location["detail"]
     field_key = location["field_key"]
     tab = _tab(handler, op_type)
+    localized = localized_cause(exc)
+    if localized is not None:
+        detail = TRANSLATIONS.tr(localized.key, lang).format(**localized.params)
+        if op_number:
+            return TRANSLATIONS.tr("message.step_error", lang).format(step=op_number, tab=tab, detail=detail)
+        return TRANSLATIONS.tr("message.generic_error", lang).format(detail=detail)
     field = _field(handler, field_key) if _field_allowed_for_tab(op_type, field_key) else ""
 
     if "Pflicht-Parameter fehlt" in detail or "Missing parameter" in detail:
@@ -96,4 +103,8 @@ def format_user_error(handler, exc: Exception, *, fallback_title: str = "") -> s
         return f"{fallback_title}:\n{detail}"
     if op_number:
         return TRANSLATIONS.tr("message.step_error", lang).format(step=op_number, tab=tab, detail=detail)
-    return detail
+    # ID-only-Vollaudit 2026-09-21: auch der letzte Fallback (kein bekanntes
+    # Muster, kein fallback_title, kein op_number) darf nie rohen,
+    # unuebersetzten Text zurueckgeben - der sichtbare Rahmen kommt aus
+    # .lng, die technische Detailmeldung bleibt eingebettet.
+    return TRANSLATIONS.tr("message.generic_error", lang).format(detail=detail)

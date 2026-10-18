@@ -16,6 +16,7 @@ from weakref import WeakSet
 from qtpy import QtCore, QtGui, QtWidgets
 from qtvcp.core import Action
 import logging
+from lathe_easystep.jaw_limit import CHUCK_PRESETS as _JAW_CHUCK_PRESETS, CHUCK_PROFILE_MODIFIERS as _JAW_CHUCK_PROFILE_MODIFIERS
 from lathe_easystep.ui_header import collect_program_header
 from lathe_easystep.ui_contour_input import collect_contour_segments
 from lathe_easystep.ui_thread import apply_thread_preset, populate_thread_standard_options
@@ -70,6 +71,7 @@ from lathe_easystep.ui_contour import (
     current_parting_contour_name,
     debug_contour_state,
     handle_contour_add_segment,
+    handle_contour_new,
     handle_contour_delete_segment,
     handle_contour_edge_change,
     handle_contour_move_down,
@@ -100,9 +102,11 @@ from lathe_easystep.ui_visibility import (
     update_spindle_mode_visibility,
     update_subspindle_visibility,
 )
+from lathe_easystep.ui_geometry_ack import confirm_unverified_geometry
 from lathe_easystep.ui_flow import (
     _looks_like_generated_step_comment,
     build_gcode_lines,
+    review_unverified_geometry,
     describe_operation,
     handle_add_operation,
     handle_delete_operation,
@@ -148,6 +152,9 @@ from lathe_easystep.ui_tools import (
     ensure_tool_preview_calibration_controls,
     ensure_tool_preview_widgets,
     handle_load_tool_table,
+    init_tool_preview_x_direction,
+    on_tool_preview_x_direction_changed,
+    refresh_tool_table_display,
     on_tool_preview_calibration_changed,
     populate_tool_combos,
     render_tool_placeholder,
@@ -163,6 +170,7 @@ from lathe_easystep.ui_dirty import (
     clear_dirty_operation,
     clear_program_dirty,
     clear_dirty_state,
+    handle_window_close_event,
     has_unsaved_changes,
     init_dirty_state,
     mark_all_operations_dirty,
@@ -172,9 +180,10 @@ from lathe_easystep.ui_dirty import (
     reindex_dirty_operations_after_removal,
     swap_dirty_operation_indices,
     update_dirty_status,
-    warn_if_dirty,
+    set_status_notice,
 )
 from lathe_easystep.ui_signals import (
+    connect_contour_signals,
     connect_core_signals,
     connect_global_form_signals,
     connect_language_signal,
@@ -521,20 +530,11 @@ BUTTON_TRANSLATIONS = {
 }
 
 
-CHUCK_PRESETS: Dict[int, Dict[str, float]] = {
-    80: {"jaw_depth_z": 18.0, "jaw_band": 12.0, "sc": 1.5},
-    100: {"jaw_depth_z": 22.0, "jaw_band": 14.0, "sc": 2.0},
-    125: {"jaw_depth_z": 26.0, "jaw_band": 16.0, "sc": 2.5},
-    160: {"jaw_depth_z": 32.0, "jaw_band": 20.0, "sc": 3.0},
-    200: {"jaw_depth_z": 38.0, "jaw_band": 24.0, "sc": 3.5},
-    250: {"jaw_depth_z": 45.0, "jaw_band": 28.0, "sc": 4.0},
-}
-
-CHUCK_PROFILE_MODIFIERS: Dict[int, Dict[str, float]] = {
-    0: {"jaw_depth_mul": 1.00, "jaw_band_mul": 1.00, "sc_add": 0.0},   # 3-Backen Standard
-    1: {"jaw_depth_mul": 0.75, "jaw_band_mul": 0.80, "sc_add": -0.3},  # Softjaws
-    2: {"jaw_depth_mul": 1.20, "jaw_band_mul": 1.30, "sc_add": 0.8},   # Innenausdrehen
-}
+# Futter-Vorgaben (Backentiefe, -band, Sicherheitsrand) liegen seit F7
+# (Praxis-Audit 2026-10-02) in `lathe_easystep/jaw_limit.py`, weil auch der
+# Generator den Backenrand vor ZB braucht.
+CHUCK_PRESETS: Dict[int, Dict[str, float]] = _JAW_CHUCK_PRESETS
+CHUCK_PROFILE_MODIFIERS: Dict[int, Dict[str, float]] = _JAW_CHUCK_PROFILE_MODIFIERS
 
 MACHINE_CHUCK_PROFILE_PRESETS: Dict[int, Dict[str, int]] = {
     1: {"chuck_size_idx": 3, "part_type_idx": 0, "grip_mode_idx": 0, "chuck_profile_idx": 0},
@@ -542,7 +542,6 @@ MACHINE_CHUCK_PROFILE_PRESETS: Dict[int, Dict[str, int]] = {
     3: {"chuck_size_idx": 5, "part_type_idx": 1, "grip_mode_idx": 1, "chuck_profile_idx": 2},
 }
 
-STEP_FILE_FILTER = "Lathe step files (*.step.json);;JSON (*.json)"
 
 
 
@@ -610,8 +609,8 @@ GENERAL_TOOLTIP_TRANSLATIONS = {
         "en": "Rear end dimension in Z. Together with ZA this defines the stock length.",
     },
     "program_zb": {
-        "de": "Bearbeitungsgrenze in Z. Dient unter anderem als Bezug fuer Futter- und Sicherheitslogik.",
-        "en": "Machining Z limit. Used as a reference for chuck and safety logic.",
+        "de": "Beginn der Spannbacken in Z (von Z0 aus gesehen). Aussenwerkzeuge duerfen nicht hinter ZB fahren; der Sicherheitsrand des gewaehlten Futters liegt davor. Innenbearbeitung ist nicht betroffen. 0 = nicht gesetzt.",
+        "en": "Start of the chuck jaws in Z (seen from Z0). External tools must not travel behind ZB; the safety margin of the selected chuck lies in front of it. Internal machining is not affected. 0 = not set.",
     },
     "program_w": {
         "de": "Breite W fuer nicht-zylindrische Rohteilformen wie Rechteck oder N-Eck.",
@@ -658,8 +657,8 @@ GENERAL_TOOLTIP_TRANSLATIONS = {
         "en": "Maximum allowed X diameter outside the chuck no-go area.",
     },
     "program_chuck_z_limit": {
-        "de": "Z-Grenze des Futter-Sperrbereichs. Bewegungen davor werden gewarnt.",
-        "en": "Z limit of the chuck no-go area. Moves crossing it are warned.",
+        "de": "Z-Grenze des Futter-Sperrbereichs (Vorgabe: ZB plus Sicherheitsrand der Backen). Sicherheitsfahrten dahinter werden abgelehnt.",
+        "en": "Z limit of the chuck no-go area (default: ZB plus the jaw safety margin). Safety moves behind it are rejected.",
     },
     "program_spindle_mode": {
         "de": "Waehlt Festdrehzahl G97 oder konstante Schnittgeschwindigkeit G96.",
@@ -1033,48 +1032,6 @@ class HandlerClass:
     def _write_step_file(self, op: Operation, file_path: str) -> str:
         return write_step_file(self, op, file_path)
 
-    def _ensure_step_file_link(
-        self,
-        op: Operation,
-        *,
-        index_hint: int | None = None,
-        parent=None,
-        settings=None,
-        base_dir: str | None = None,
-        force_create: bool = False,
-    ) -> bool:
-        current = self._step_file_path(op)
-        if current and not force_create:
-            return True
-
-        if settings is None:
-            settings = QtCore.QSettings()
-        start_dir = base_dir or self._dialog_start_dir(
-            settings,
-            "LatheEasyStep/StepLastDir",
-            "LatheEasyStep/LastDialogDir",
-        )
-        default_name = self._step_filename_stem(op, index_hint=index_hint) + ".step.json"
-        default_path = os.path.join(start_dir, default_name)
-        file_path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            parent,
-            "Step-Datei anlegen",
-            default_path,
-            STEP_FILE_FILTER,
-        )
-        if not file_path:
-            return False
-        if not file_path.lower().endswith(".step.json"):
-            file_path += ".step.json"
-        normalized = self._write_step_file(op, file_path)
-        self._remember_dialog_path(
-            settings,
-            normalized,
-            "LatheEasyStep/StepLastDir",
-            "LatheEasyStep/LastDialogDir",
-        )
-        return True
-
     def _program_file_meta(self) -> Dict[str, object]:
         return program_file_meta(
             list(getattr(self.model, "operations", []) or []),
@@ -1118,11 +1075,34 @@ class HandlerClass:
     def _update_dirty_status(self) -> None:
         update_dirty_status(self)
 
+    def _set_status_notice(self, text: str) -> None:
+        set_status_notice(self, text)
+
     def _has_unsaved_changes(self) -> bool:
         return has_unsaved_changes(self)
 
-    def _warn_if_dirty(self, context: str, *, row: int | None = None) -> None:
-        warn_if_dirty(self, context, row=row)
+
+    def class_patch__(self):
+        # QtVCP-Lifecycle-Hook, aufgerufen von `/usr/bin/qtvcp` direkt nach
+        # `load_extension()` und vor `APP.exec()` - fuer Standalone
+        # (`qtvcp -c easystep`) und Embedded (`EMBED_TAB_COMMAND=qtvcp -x
+        # {XID} -c easystep ...`) identisch, da beide denselben
+        # `/usr/bin/qtvcp`-Startpfad und dieselbe `VCPWindow`/`MainPage`-
+        # QMainWindow-Klasse durchlaufen. `self.w` ist zu diesem Zeitpunkt
+        # bereits das echte Fenster (siehe `__init__`). QtVCP selbst
+        # ueberschreibt `closeEvent` nirgends, daher ist das Ersetzen hier
+        # sicher moeglich und der einzige Weg, das Schliessen tatsaechlich
+        # abzubrechen (anders als `closing_cleanup__()`, das laut
+        # QtVCP-Quelltext erst nach `APP.exec()` laeuft).
+        try:
+            window = self.w
+            if window is not None and hasattr(window, "closeEvent"):
+                window.closeEvent = self._handle_window_close_event
+        except Exception as exc:
+            self._log(f"[LatheEasyStep] class_patch__: closeEvent hook not installed: {exc}", level="warning")
+
+    def _handle_window_close_event(self, event):
+        handle_window_close_event(self, event)
 
     def _startup_mark(self, label: str):
         try:
@@ -1240,6 +1220,10 @@ class HandlerClass:
             }:
                 self._populate_tool_combos(self._tool_table.loaded_tools)
                 self._update_tool_previews()
+            if name in {'tool_table_path', 'tool_table_status'}:
+                self._refresh_tool_table_display()
+            elif name == 'tool_preview_x_direction':
+                self._init_tool_preview_x_direction()
             if name in {
                 'face_tool_img', 'thread_tool_img', 'groove_tool_img', 'drill_tool_img', 'parting_tool_img'
             }:
@@ -2056,6 +2040,16 @@ class HandlerClass:
             self._update_dirty_status()
         except Exception:
             pass
+        try:
+            # ID-only-Vollaudit 2026-09-21: Vorschau-Canvas-Beschriftung
+            # (Legende/Warnungsbox/Schnittlabels) braucht die aktuelle
+            # Sprache - ueber den bestehenden Refresh-Pfad statt eigener
+            # Logik (setzt handler.preview*.language via PreviewView).
+            self._startup_mark("_apply_language_texts: refresh_preview begin")
+            self._refresh_preview()
+            self._startup_mark("_apply_language_texts: refresh_preview end")
+        except Exception:
+            pass
         self._startup_mark("_apply_language_texts: validate_language begin")
         TRANSLATIONS.validate_language(lang, getattr(self, "LOG", None))
         self._startup_mark("_apply_language_texts: validate_language end")
@@ -2136,6 +2130,7 @@ class HandlerClass:
     def _connect_contour_signals(self):
         """Verbindet alle Kontur-Widgets nur einmal."""
         self._ensure_contour_widgets()
+        connect_contour_signals(self)
 
     def _set_tooltip_deep(self, widget, text: str):
         return set_tooltip_deep(self, widget, text)
@@ -2214,30 +2209,6 @@ class HandlerClass:
     def _apply_thread_tooltips(self, lang: str):
         """Rueckwaertskompatibler Wrapper fuer den zentralen Tooltip-Pfad."""
         self._apply_registered_tooltips(lang)
-        for btn_attr, handler, flag in (
-            ("contour_add_segment", self._handle_contour_add_segment, "_contour_add_connected"),
-            ("contour_delete_segment", self._handle_contour_delete_segment, "_contour_delete_connected"),
-            ("contour_move_up", self._handle_contour_move_up, "_contour_move_up_connected"),
-            ("contour_move_down", self._handle_contour_move_down, "_contour_move_down_connected"),
-        ):
-            btn = getattr(self, btn_attr, None)
-            if btn and not getattr(self, flag, False):
-                connected = False
-                try:
-                    btn.clicked.connect(handler, QtCore.Qt.UniqueConnection)
-                    connected = True
-                except TypeError:
-                    # Qt version may not support UniqueConnection; skip further connect attempt
-                    connected = True  # Mark as attempted to avoid retry
-                except Exception:
-                    pass
-                if connected:
-                    setattr(self, flag, True)
-
-        if getattr(self, "contour_segments", None) and not getattr(self, "_contour_table_connected", False):
-            self.contour_segments.itemChanged.connect(self._handle_contour_table_change)
-            self.contour_segments.currentCellChanged.connect(self._handle_contour_row_select)
-            self._contour_table_connected = True
 
     def _apply_general_tooltips(self, lang: str):
         self._apply_registered_tooltips(lang)
@@ -2249,36 +2220,6 @@ class HandlerClass:
     def _apply_groove_tooltips(self, lang: str):
         """Rueckwaertskompatibler Wrapper fuer den zentralen Tooltip-Pfad."""
         self._apply_registered_tooltips(lang)
-
-        if getattr(self, "contour_start_x", None) and not getattr(self, "_contour_start_x_connected", False):
-            self.contour_start_x.valueChanged.connect(self._update_contour_preview_temp)
-            # SICHERHEITSFUND 2026-09-20 (LES-052 Abschnitt 3): Start-X/Z
-            # sind fachliche Kontur-Parameter (_collect_params(CONTOUR)
-            # liest sie), aktualisierten bisher aber nur die Live-Vorschau,
-            # nie zuverlaessig Modell/Dirty-State eines bereits bestehenden
-            # Kontur-Steps.
-            self.contour_start_x.valueChanged.connect(self._handle_contour_start_change)
-            self._contour_start_x_connected = True
-        if getattr(self, "contour_start_z", None) and not getattr(self, "_contour_start_z_connected", False):
-            self.contour_start_z.valueChanged.connect(self._update_contour_preview_temp)
-            self.contour_start_z.valueChanged.connect(self._handle_contour_start_change)
-            self._contour_start_z_connected = True
-        if getattr(self, "contour_name", None) and not getattr(self, "_contour_name_connected", False):
-            self.contour_name.textChanged.connect(self._update_contour_preview_temp)
-            self.contour_name.textChanged.connect(self._update_parting_contour_choices)
-            # SICHERHEITSFUND 2026-09-21 (LES-052 Abschnitt 3): contour_name
-            # ist ein fachlicher Parameter (op.params["name"]), war aber nur
-            # an Vorschau/Auswahlliste angebunden, nie zuverlaessig an
-            # Modell/Dirty-State eines bestehenden, ausgewaehlten Steps.
-            self.contour_name.textChanged.connect(self._handle_contour_name_change)
-            self._contour_name_connected = True
-
-        if getattr(self, "contour_edge_type", None) and not getattr(self, "_contour_edge_type_connected", False):
-            self.contour_edge_type.currentIndexChanged.connect(self._handle_contour_edge_change)
-            self._contour_edge_type_connected = True
-        if getattr(self, "contour_edge_size", None) and not getattr(self, "_contour_edge_size_connected", False):
-            self.contour_edge_size.valueChanged.connect(self._handle_contour_edge_change)
-            self._contour_edge_size_connected = True
 
     # ---- Abspan-Helfer ----------------------------------------------
     def _available_contour_names(self) -> List[str]:
@@ -2311,30 +2252,6 @@ class HandlerClass:
         t0 = time.monotonic()
         handle_tab_changed(self, *_args, **_kwargs)
         self._log(f"[LatheEasyStep][debug] tab changed handled in {time.monotonic() - t0:.3f}s", level="debug")
-
-    def _find_operation_index_by_type(self, op_type: str) -> int:
-        for idx, op in enumerate(getattr(self.model, "operations", []) or []):
-            if getattr(op, "op_type", None) == op_type:
-                return idx
-        return -1
-
-    def _select_operation_for_current_tab(self, op_type: str) -> None:
-        if self.list_ops is None:
-            return
-        current_idx = self.list_ops.currentRow()
-        if 0 <= current_idx < len(self.model.operations):
-            current_op = self.model.operations[current_idx]
-            if getattr(current_op, "op_type", None) == op_type:
-                return
-        target_idx = self._find_operation_index_by_type(op_type)
-        if target_idx < 0:
-            return
-        self.list_ops.blockSignals(True)
-        try:
-            self.list_ops.setCurrentRow(target_idx)
-        finally:
-            self.list_ops.blockSignals(False)
-        self._handle_selection_change(target_idx)
 
     def _fallback_contour_name(self, idx: int) -> str:
         return f"Kontur {idx + 1}"
@@ -2459,7 +2376,14 @@ class HandlerClass:
             pass
 
     def _load_params_to_form(self, op: Operation):
-        load_operation_params_to_form(self, op)
+        # Programmgesteuertes Befuellen ist keine Anwenderaenderung: die
+        # Live-Uebernahme (`handle_param_change()`) darf dabei nie greifen.
+        previous = self._runtime.ui_loading
+        self._runtime.ui_loading = True
+        try:
+            load_operation_params_to_form(self, op)
+        finally:
+            self._runtime.ui_loading = previous
 
     def _load_program_header_to_form(self, params: Dict[str, object]):
         if not isinstance(params, dict):
@@ -2520,14 +2444,17 @@ class HandlerClass:
         sync_form_to_operation(self, idx)
 
     def _update_selected_operation(self, *, force: bool = False):
-        if self.list_ops is None:
+        """Formular in den gebundenen Step uebernehmen - nur wenn das
+        Formular (aktueller Reiter) zu dessen Typ gehoert. Ohne Bindung ist
+        das Formular ein Entwurf fuer "Hinzufuegen" und aendert nichts."""
+        if self._runtime.ui_loading:
             return
-        if not force and not self._op_row_user_selected:
-            return
-        idx = self.list_ops.currentRow()
+        idx = getattr(self, "_active_form_operation_index", -1)
         if idx < 0 or idx >= len(self.model.operations):
             return
         op = self.model.operations[idx]
+        if op.op_type != self._current_op_type():
+            return
         self._sync_form_to_operation(idx)
         self._refresh_preview()
         if op.op_type == OpType.CONTOUR:
@@ -2608,14 +2535,20 @@ class HandlerClass:
     def _write_program_file(self, file_path: str) -> None:
         write_program_file(self, file_path)
 
-    def _build_gcode_lines(self) -> List[str]:
-        return build_gcode_lines(self)
+    def _build_gcode_lines(self, unverified_ack=None) -> List[str]:
+        return build_gcode_lines(self, unverified_ack=unverified_ack)
+
+    def _review_unverified_geometry(self):
+        return review_unverified_geometry(self)
+
+    def _confirm_unverified_geometry(self, review) -> bool:
+        return confirm_unverified_geometry(self, review)
 
     def _write_gcode_file(self, file_path: str) -> None:
         write_gcode_file(self, file_path)
 
     def _handle_save_step(self):
-        handle_save_step(self, step_file_filter=STEP_FILE_FILTER)
+        handle_save_step(self, step_file_filter=TRANSLATIONS.tr("dialog.step.filter", self._current_language_code()))
 
     def _update_save_step_button_state(self):
         update_save_step_button_state(self)
@@ -2641,7 +2574,7 @@ class HandlerClass:
         return radius_warning_details(self)
 
     def _handle_load_step(self):
-        handle_load_step(self, step_file_filter=STEP_FILE_FILTER)
+        handle_load_step(self, step_file_filter=TRANSLATIONS.tr("dialog.step.filter", self._current_language_code()))
 
     def _handle_save_program(self):
         handle_save_program(self)
@@ -2675,6 +2608,9 @@ class HandlerClass:
         init_contour_table(self)
 
     # ---- Kontur: Segment-Tabelle --------------------------------------
+    def _handle_contour_new(self):
+        handle_contour_new(self)
+
     def _handle_contour_add_segment(self):
         handle_contour_add_segment(self)
 
@@ -2755,6 +2691,15 @@ class HandlerClass:
 
     def _on_tool_preview_calibration_changed(self):
         on_tool_preview_calibration_changed(self)
+
+    def _init_tool_preview_x_direction(self):
+        return init_tool_preview_x_direction(self)
+
+    def _on_tool_preview_x_direction_changed(self):
+        on_tool_preview_x_direction_changed(self)
+
+    def _refresh_tool_table_display(self):
+        refresh_tool_table_display(self)
 
     def _render_tool_preview(self, tool: Tool) -> QtGui.QPixmap:
         return render_tool_preview(self, tool)
@@ -2867,7 +2812,7 @@ def get_handlers(halcomp, widgets, paths):
 
 
 
-# === Safety patch: ensure optional callbacks exist (generated by ChatGPT) ===
+# === Safety patch: ensure optional callbacks exist ===
 # This keeps the panel from crashing if a UI file lacks certain buttons/signals.
 try:
     HandlerClass  # noqa: F821

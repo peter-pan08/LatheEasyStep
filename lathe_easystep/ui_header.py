@@ -5,11 +5,39 @@ from typing import Dict
 
 def collect_program_header(self) -> Dict[str, object]:
     """Sammelt alle Programmkopf-Parameter für Kommentare/G-Code."""
+    # Anwenderpruefung 2026-09-29: nicht vorhandene Widgets wurden bei JEDEM
+    # Aufruf (jede Vorschau-Aktualisierung, jede Live-Uebernahme) erneut im
+    # ganzen Widgetbaum gesucht (~100 ms). Nach abgeschlossenem Panelaufbau
+    # ist das Fehlen endgueltig und wird gemerkt.
+    missing = getattr(self, "_missing_header_widgets", None)
+    if missing is None:
+        missing = set()
+        try:
+            self._missing_header_widgets = missing
+        except Exception:
+            pass
+
+    def _lookup(attr_name: str):
+        if attr_name in missing:
+            return None
+        widget = self._get_widget_by_name(attr_name)
+        # Die tolerante Suche liefert fuer Namen mit "preview" das
+        # Vorschau-Widget (z. B. fuer "program_preview_warnings") - fuer
+        # Programmkopf-Felder zaehlt nur ein exakter Treffer.
+        try:
+            if widget is not None and hasattr(widget, "objectName") and widget.objectName() != attr_name:
+                widget = None
+        except Exception:
+            pass
+        if widget is None and getattr(self, "_startup_complete", False):
+            missing.add(attr_name)
+        return widget
+
     def _ensure_checkbox(attr_name: str):
         widget = getattr(self, attr_name, None)
         if widget is not None and hasattr(widget, "isChecked"):
             return widget
-        candidate = self._get_widget_by_name(attr_name)
+        candidate = _lookup(attr_name)
         if candidate is not None and hasattr(candidate, "isChecked"):
             setattr(self, attr_name, candidate)
             return candidate
@@ -47,46 +75,47 @@ def collect_program_header(self) -> Dict[str, object]:
     # Fehlende Widgets nachladen, falls sie zum Zeitpunkt der Initialisierung
     # noch nicht gefunden wurden (z. B. wegen verzögertem UI-Aufbau).
     if self.program_npv is None:
-        self.program_npv = self._get_widget_by_name("program_npv")
+        self.program_npv = _lookup("program_npv")
     if self.program_unit is None:
         self.program_unit = self._find_unit_combo()
     if self.program_shape is None:
         self.program_shape = self._find_shape_combo()
     if self.program_retract_mode is None:
-        self.program_retract_mode = self._get_widget_by_name("program_retract_mode")
+        self.program_retract_mode = _lookup("program_retract_mode")
     if self.program_s1 is None:
-        self.program_s1 = self._get_widget_by_name("program_s1")
+        self.program_s1 = _lookup("program_s1")
     if self.program_s3 is None:
-        self.program_s3 = self._get_widget_by_name("program_s3")
+        self.program_s3 = _lookup("program_s3")
     if self.program_has_subspindle is None:
-        self.program_has_subspindle = self._get_widget_by_name("program_has_subspindle")
+        self.program_has_subspindle = _lookup("program_has_subspindle")
     if self.program_xt is None:
-        self.program_xt = self._get_widget_by_name("program_xt")
+        self.program_xt = _lookup("program_xt")
     if self.program_zt is None:
-        self.program_zt = self._get_widget_by_name("program_zt")
+        self.program_zt = _lookup("program_zt")
     if self.program_sc is None:
-        self.program_sc = self._get_widget_by_name("program_sc")
+        self.program_sc = _lookup("program_sc")
     if getattr(self, "program_machine_profile", None) is None:
-        self.program_machine_profile = self._get_widget_by_name("program_machine_profile")
+        self.program_machine_profile = _lookup("program_machine_profile")
     if getattr(self, "program_chuck_size", None) is None:
-        self.program_chuck_size = self._get_widget_by_name("program_chuck_size")
+        self.program_chuck_size = _lookup("program_chuck_size")
     if getattr(self, "program_chuck_part_type", None) is None:
-        self.program_chuck_part_type = self._get_widget_by_name("program_chuck_part_type")
+        self.program_chuck_part_type = _lookup("program_chuck_part_type")
     if getattr(self, "program_chuck_grip_mode", None) is None:
-        self.program_chuck_grip_mode = self._get_widget_by_name("program_chuck_grip_mode")
+        self.program_chuck_grip_mode = _lookup("program_chuck_grip_mode")
     if getattr(self, "program_chuck_profile", None) is None:
-        self.program_chuck_profile = self._get_widget_by_name("program_chuck_profile")
+        self.program_chuck_profile = _lookup("program_chuck_profile")
     if getattr(self, "program_chuck_x_min", None) is None:
-        self.program_chuck_x_min = self._get_widget_by_name("program_chuck_x_min")
+        self.program_chuck_x_min = _lookup("program_chuck_x_min")
     if getattr(self, "program_chuck_x_max", None) is None:
-        self.program_chuck_x_max = self._get_widget_by_name("program_chuck_x_max")
+        self.program_chuck_x_max = _lookup("program_chuck_x_max")
     if getattr(self, "program_chuck_z_limit", None) is None:
-        self.program_chuck_z_limit = self._get_widget_by_name("program_chuck_z_limit")
+        self.program_chuck_z_limit = _lookup("program_chuck_z_limit")
     if self.program_name is None:
-        self.program_name = self._get_widget_by_name("program_name")
+        self.program_name = _lookup("program_name")
     for attr in (
         "program_spindle_mode",
         "program_spindle_max_rpm",
+        "program_toolchange_position_mode",
         "program_park_mode",
         "program_toolchange_coords",
         "program_park_coords",
@@ -97,41 +126,41 @@ def collect_program_header(self) -> Dict[str, object]:
         "program_preview_warnings",
     ):
         if getattr(self, attr, None) is None:
-            setattr(self, attr, self._get_widget_by_name(attr))
+            setattr(self, attr, _lookup(attr))
     if self.program_xa is None:
-        self.program_xa = self._get_widget_by_name("program_xa")
+        self.program_xa = _lookup("program_xa")
     if self.program_xi is None:
-        self.program_xi = self._get_widget_by_name("program_xi")
+        self.program_xi = _lookup("program_xi")
     if self.program_za is None:
-        self.program_za = self._get_widget_by_name("program_za")
+        self.program_za = _lookup("program_za")
     if self.program_zi is None:
-        self.program_zi = self._get_widget_by_name("program_zi")
+        self.program_zi = _lookup("program_zi")
     if self.program_zb is None:
-        self.program_zb = self._get_widget_by_name("program_zb")
+        self.program_zb = _lookup("program_zb")
     if self.program_w is None:
-        self.program_w = self._get_widget_by_name("program_w")
+        self.program_w = _lookup("program_w")
     if self.program_l is None:
-        self.program_l = self._get_widget_by_name("program_l")
+        self.program_l = _lookup("program_l")
     if self.program_n is None:
-        self.program_n = self._get_widget_by_name("program_n")
+        self.program_n = _lookup("program_n")
     if self.program_sw is None:
-        self.program_sw = self._get_widget_by_name("program_sw")
+        self.program_sw = _lookup("program_sw")
     if self.program_xra is None:
-        self.program_xra = self._get_widget_by_name("program_xra")
+        self.program_xra = _lookup("program_xra")
     if self.program_xri is None:
-        self.program_xri = self._get_widget_by_name("program_xri")
+        self.program_xri = _lookup("program_xri")
     if self.program_zra is None:
-        self.program_zra = self._get_widget_by_name("program_zra")
+        self.program_zra = _lookup("program_zra")
     if self.program_zri is None:
-        self.program_zri = self._get_widget_by_name("program_zri")
+        self.program_zri = _lookup("program_zri")
     if self.program_xra_absolute is None:
-        self.program_xra_absolute = self._get_widget_by_name("program_xra_absolute")
+        self.program_xra_absolute = _lookup("program_xra_absolute")
     if self.program_xri_absolute is None:
-        self.program_xri_absolute = self._get_widget_by_name("program_xri_absolute")
+        self.program_xri_absolute = _lookup("program_xri_absolute")
     if self.program_zra_absolute is None:
-        self.program_zra_absolute = self._get_widget_by_name("program_zra_absolute")
+        self.program_zra_absolute = _lookup("program_zra_absolute")
     if self.program_zri_absolute is None:
-        self.program_zri_absolute = self._get_widget_by_name("program_zri_absolute")
+        self.program_zri_absolute = _lookup("program_zri_absolute")
     self.program_xra_absolute = _ensure_checkbox("program_xra_absolute")
     self.program_xri_absolute = _ensure_checkbox("program_xri_absolute")
     self.program_zra_absolute = _ensure_checkbox("program_zra_absolute")
@@ -220,6 +249,8 @@ def collect_program_header(self) -> Dict[str, object]:
     if getattr(self, "program_spindle_mode", None):
         header["spindle_mode"] = _combo_data(self.program_spindle_mode)
     header["spindle_max_rpm"] = _val(getattr(self, "program_spindle_max_rpm", None))
+    if getattr(self, "program_toolchange_position_mode", None):
+        header["toolchange_position_mode"] = _combo_data(self.program_toolchange_position_mode)
     if getattr(self, "program_park_mode", None):
         header["park_mode"] = _combo_data(self.program_park_mode)
     if getattr(self, "program_toolchange_coords", None):

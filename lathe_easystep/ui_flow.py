@@ -7,12 +7,16 @@ import time
 from qtvcp.core import Action
 from qtpy import QtCore, QtWidgets
 
+from .gcode_program import review_unverified_tool_geometry
 from .gcode_utils import is_internal_side, is_left_hand
+from .tool_geometry_gate import ACK_KEY
 from .model import Operation, OpType
 from .comments import is_generated_comment, update_auto_comment
-from .ui_helpers import translate as _tr
+from .ui_geometry_ack import GcodeGenerationCancelled
+from .ui_helpers import current_language, translate as _tr
 from .ui_messages import format_user_error, parse_error_location
 from .ui_step_list_view import StepListView
+from .ui_contour import contour_name_taken
 
 _ERROR_HIGHLIGHT_STYLE = "border: 2px solid #d9534f; background-color: #fff3f3;"
 
@@ -119,7 +123,7 @@ def tool_change_position_lines(header: dict[str, object]) -> list[str]:
     return lines
 
 
-def build_gcode_lines(handler):
+def _prepare_gcode_generation(handler) -> None:
     if not handler._tool_table.tools:
         try:
             handler._auto_load_tool_table()
@@ -128,6 +132,16 @@ def build_gcode_lines(handler):
     header = handler._collect_program_header()
     handler.model.program_settings = header
     handler.model.program_settings["tools"] = handler._tool_table.tools
+    # Sprach-Verdrahtungsluecke (ID-only-Vollaudit 2026-09-21) behoben: die
+    # aktuelle UI-Sprache soll fuer G-Code-Kommentare gelten, ohne einen
+    # zweiten Sprachzustand einzufuehren - deshalb hier frisch ueber den
+    # bestehenden current_language()/_current_language_code()-Mechanismus
+    # gelesen statt persistiert (siehe build_program_data(), das
+    # _collect_program_header() unabhaengig davon erneut aufruft -
+    # gespeicherte .lse-Programme werden dadurch nicht sprachabhaengig).
+    # current_language() faengt fehlendes Handler-Setup (z. B. synthetische
+    # Test-Handler ohne Widget-Baum) bereits ab und faellt auf "de" zurueck.
+    handler.model.program_settings["lang"] = current_language(handler)
     handler.model.spindle_speed_max = float(header.get("s1_max") or 0.0)
     unique_tools = set()
     for op in handler.model.operations:
@@ -140,16 +154,58 @@ def build_gcode_lines(handler):
             tool_val = 0
         if tool_val > 0:
             unique_tools.add(tool_val)
-    if unique_tools:
+    # LES-Audit 2026-09-23 (Werkzeugwechsel-/Programmende-Position): XT/ZT
+    # wird nur noch dann zwingend verlangt, wenn tatsaechlich etwas davon
+    # Gebrauch macht - der Modus "LinuxCNC/Maschine" verzichtet bewusst auf
+    # die LES-eigene Wechselpunktfahrt, und die Endposition kann jetzt auch
+    # unabhaengig von XT/ZT gewaehlt werden (freie Parkposition oder
+    # Programmstart-Position), siehe get_end_park_lines() (gcode_safety.py).
+    toolchange_position_mode = str(header.get("toolchange_position_mode", "les") or "les").strip().lower()
+    park_mode = str(header.get("park_mode", "toolchange") or "toolchange").strip().lower()
+    toolchange_needs_xt_zt = bool(unique_tools) and toolchange_position_mode != "linuxcnc"
+    end_needs_xt_zt = park_mode not in ("end_position", "park", "custom", "program_start")
+    if toolchange_needs_xt_zt or end_needs_xt_zt:
         xt = header.get("xt")
         zt = header.get("zt")
         if xt is None or zt is None:
-            raise ValueError("Bitte XT und ZT im Programm-Tab eintragen, da ein Werkzeugwechsel ausgegeben wird.")
-    header_lines = tool_change_position_lines(header)
-    footer_lines = tool_change_position_lines(header)
-    handler.model.program_settings["header_lines"] = header_lines
-    handler.model.program_settings["footer_lines"] = footer_lines
-    return handler.model.generate_gcode()
+            raise ValueError(
+                "Bitte XT und ZT im Programm-Tab eintragen, da ein Werkzeugwechsel oder die "
+                "Werkzeugwechselpunkt-Endposition ausgegeben wird."
+            )
+    # header_lines positioniert nur den (seltenen) Fall eines Programms ganz
+    # ohne Werkzeug-Operation vorab am Wechselpunkt - im LinuxCNC-Modus faehrt
+    # LES auch dafuer nicht selbst zu XT/ZT.
+    if unique_tools and toolchange_position_mode != "linuxcnc":
+        handler.model.program_settings["header_lines"] = tool_change_position_lines(header)
+    # footer_lines wird bewusst NICHT mehr hier gesetzt (vormals immer die
+    # Werkzeugwechselposition, unabhaengig von park_mode) - das hat die
+    # bereits vorhandene Parkmodus-Logik in get_end_park_lines()
+    # (gcode_safety.py) faktisch unerreichbar gemacht, siehe TODO.md/
+    # CHANGELOG.md. generate_program_gcode() ruft get_end_park_lines()
+    # jetzt wieder tatsaechlich auf, sobald program_settings["footer_lines"]
+    # leer ist.
+
+
+
+def build_gcode_lines(handler, unverified_ack=None):
+    """Regulaere Erzeugung. `unverified_ack` ist das Freigabe-Token eines Sammellaufs
+    (`review_unverified_geometry`) - ohne Token bricht die Erzeugung bei unbekannter
+    Werkzeuggeometrie wie bisher ab. Das Token wird nie am Modell gespeichert."""
+    _prepare_gcode_generation(handler)
+    settings = handler.model.program_settings
+    if unverified_ack:
+        settings[ACK_KEY] = unverified_ack
+    try:
+        return handler.model.generate_gcode()
+    finally:
+        settings.pop(ACK_KEY, None)
+
+
+def review_unverified_geometry(handler):
+    """Sammellauf ohne Ausgabe: alle Befunde zur unbekannten Werkzeuggeometrie samt Freigabe-Token;
+    andere Ablehnungen werfen wie gewohnt."""
+    _prepare_gcode_generation(handler)
+    return review_unverified_tool_geometry(handler.model.operations, handler.model.program_settings)
 
 
 def handle_add_operation(handler) -> None:
@@ -200,6 +256,7 @@ def handle_add_operation(handler) -> None:
                         if item:
                             item.setText(handler._describe_operation(existing, i + 1))
                         handler.list_ops.setCurrentRow(i)
+                    handler._active_form_operation_index = i
                     handler._refresh_preview()
                     return
             # noch kein Programmkopf: vorne einfuegen
@@ -219,6 +276,7 @@ def handle_add_operation(handler) -> None:
             except Exception:
                 pass
             handler._refresh_operation_list(select_index=0)
+            handler._active_form_operation_index = 0
             handler._refresh_preview()
         else:
             params = handler._collect_params(op_type)
@@ -231,21 +289,23 @@ def handle_add_operation(handler) -> None:
                     return
                 params["contour_name"] = contour_name
                 params["source_path"] = contour_path
+            if op_type == OpType.CONTOUR and contour_name_taken(handler, params.get("name")):
+                # Anwenderpruefung 2026-09-29: eine zweite Kontur gleichen
+                # Namens wurde angenommen; Abspanen konnte sie nie waehlen.
+                parent = handler.root_widget or handler._find_root_widget()
+                QtWidgets.QMessageBox.warning(
+                    parent,
+                    _tr(handler, "dialog.contour.name.title"),
+                    _tr(handler, "message.contour.duplicate_name", name=str(params.get("name")).strip()),
+                )
+                return
             op = Operation(op_type, params)
             handler.model.update_geometry(op)
-            parent = handler.root_widget or handler._find_root_widget()
-            settings = QtCore.QSettings()
-            next_index = len(handler.model.operations)
-            if any(existing.op_type == OpType.PROGRAM_HEADER for existing in handler.model.operations):
-                next_index += 1
-            if not handler._ensure_step_file_link(
-                op,
-                index_hint=next_index,
-                parent=parent,
-                settings=settings,
-            ):
-                handler._log("[LatheEasyStep] add operation cancelled: no step file selected", level="info")
-                return
+            # Vorlagen-Block 2026-09-29: "Schritt hinzufuegen" uebernimmt den
+            # Entwurf nur ins Programm - kein Dateidialog, keine .step.json
+            # (die .lse enthaelt jeden Step vollstaendig; Vorlagen entstehen
+            # nur ueber "Als Vorlage speichern"). Vorher erzwang LES-047 hier
+            # fuer jeden Step eine eigene, gekoppelte Step-Datei.
             handler.model.add_operation(op)
             # Kommentar leer -> Erstbefuellung; sieht er bereits wie eine
             # maschinell nummerierte Beschreibung aus -> Nummer auffrischen
@@ -254,7 +314,8 @@ def handle_add_operation(handler) -> None:
             if _looks_like_generated_step_comment(op.params.get("comment")):
                 update_auto_comment(op, handler._describe_operation(op, len(handler.model.operations)))
             try:
-                handler._mark_program_structure_dirty(operation_indices={len(handler.model.operations) - 1})
+                # Geaendert ist das Programm (neuer Step).
+                handler._mark_program_structure_dirty()
             except Exception:
                 pass
             try:
@@ -263,11 +324,29 @@ def handle_add_operation(handler) -> None:
             except Exception:
                 pass
 
-            handler._refresh_operation_list(select_index=len(handler.model.operations) - 1)
+            handler._refresh_operation_list(select_index=-1)
+            # Anwenderpruefung 2026-09-29: nach "Hinzufuegen" gehoert das
+            # Formular KEINEM Step - es bleibt Entwurf (mit den eben
+            # verwendeten Werten als Vorlage) fuer den naechsten neuen Step.
+            # Bearbeiten eines vorhandenen Steps nur nach Auswahl in der
+            # Step-Liste; sonst aenderte die Live-Uebernahme den gerade
+            # angelegten Step, sobald der Anwender Werte fuer den naechsten
+            # eintraegt.
+            handler._active_form_operation_index = -1
+            handler._op_row_user_selected = False
             handler._refresh_preview()
             handler._update_parting_ready_state()
     finally:
         handler._runtime.adding_operation = False
+
+
+def _swap_active_form_index(handler, a: int, b: int) -> None:
+    """Formular-Zuordnung mit dem verschobenen Step mitziehen (Fund 2026-09-28)."""
+    active = getattr(handler, "_active_form_operation_index", -1)
+    if active == a:
+        handler._active_form_operation_index = b
+    elif active == b:
+        handler._active_form_operation_index = a
 
 
 def handle_delete_operation(handler) -> None:
@@ -306,6 +385,13 @@ def handle_delete_operation(handler) -> None:
                 )
             return
         handler.model.remove_operation(idx)
+        # Das Formular zeigt noch den geloeschten Step; es darf beim naechsten
+        # Wechsel in keinen (nachgerueckten) Step zurueckgeschrieben werden.
+        active = getattr(handler, "_active_form_operation_index", -1)
+        if active == idx:
+            handler._active_form_operation_index = -1
+        elif active > idx:
+            handler._active_form_operation_index = active - 1
         try:
             handler._reindex_dirty_operations_after_removal(idx)
         except Exception:
@@ -314,8 +400,11 @@ def handle_delete_operation(handler) -> None:
             handler._mark_program_structure_dirty()
         except Exception:
             pass
-        new_idx = min(idx, len(handler.model.operations) - 1)
-        handler._refresh_operation_list(select_index=new_idx)
+        # Kein Nachbar-Step wird implizit Bearbeitungsziel (Formular zeigt
+        # noch den geloeschten Step).
+        handler._active_form_operation_index = -1
+        handler._op_row_user_selected = False
+        handler._refresh_operation_list(select_index=-1)
         handler._renumber_operations()
         handler._refresh_preview()
     finally:
@@ -353,8 +442,12 @@ def refresh_operation_list(handler, select_index: int) -> None:
 
         if 0 <= select_index < lst.count():
             lst.setCurrentRow(select_index)
-        elif lst.count() > 0:
-            lst.setCurrentRow(lst.count() - 1)
+        else:
+            # Auswahl = Bearbeitungsziel; ohne gueltigen Index keine Auswahl
+            # (frueher: letzte Zeile markiert, ohne das Formular zu binden).
+            lst.setCurrentRow(-1)
+            if hasattr(lst, "clearSelection"):
+                lst.clearSelection()
         lst.blockSignals(False)
         try:
             if getattr(handler, "_verbose_widget_logs", False):
@@ -390,75 +483,33 @@ def refresh_operation_list(handler, select_index: int) -> None:
     handler._update_operation_action_button_states()
 
 
-def handle_param_change(handler) -> None:
-    """Generic handler for parameter widgets (spinboxes, combos, checkboxes, lineedits)."""
-    try:
-        w = handler.sender()
-    except Exception:
-        return
-    if w is None:
-        return
+def handle_param_change(handler, *_args) -> None:
+    """Live-Uebernahme einer Formularaenderung (Anwenderpruefung 2026-09-29).
 
-    # Determine current operation
-    idx = -1
-    try:
-        if handler.list_ops is not None:
-            idx = int(handler.list_ops.currentRow())
-    except Exception:
-        idx = -1
-
+    Ziel ist ausschliesslich der gebundene Step (`_active_form_operation_
+    index`, gesetzt nur durch Auswahl in der Step-Liste) und nur, wenn der
+    aktuelle Reiter zu dessen Typ gehoert. Ohne Bindung ist das Formular ein
+    Entwurf fuer "Hinzufuegen". Programmgesteuertes Befuellen (`ui_loading`)
+    ist keine Aenderung. Frueher kehrte die Funktion wegen des fehlenden
+    `HandlerClass.sender()` immer sofort zurueck. Dirty wird in
+    `sync_form_to_operation()` nur bei inhaltlicher Aenderung markiert."""
+    if handler._runtime.ui_loading:
+        return
+    idx = getattr(handler, "_active_form_operation_index", -1)
     if idx < 0 or idx >= len(handler.model.operations):
         return
-
     op = handler.model.operations[idx]
-    if op.params is None:
-        op.params = {}
-
-    name = getattr(w, "objectName", lambda: "")()
-    if not name:
+    if op.op_type == OpType.PROGRAM_HEADER or op.op_type != handler._current_op_type():
         return
-
-    # Read widget value
-    val = None
-    try:
-        # QComboBox
-        if hasattr(w, "currentText") and hasattr(w, "currentIndex"):
-            # Prefer itemData if present (but fall back to text)
-            try:
-                data = w.itemData(w.currentIndex())
-                val = data if data is not None else w.currentText()
-            except Exception:
-                val = w.currentText()
-        # QCheckBox
-        elif hasattr(w, "isChecked"):
-            val = bool(w.isChecked())
-        # Spin boxes
-        elif hasattr(w, "value"):
-            val = float(w.value())
-        # Line edit
-        elif hasattr(w, "text"):
-            val = str(w.text())
-    except Exception:
-        return
-
-    handler._log(f"[LatheEasyStep][debug] param change: widget={name} op_type={op.op_type} row={idx} value={val!r}", level="debug")
-
-    # Do NOT write widget.objectName() directly into op.params.
-    # The authoritative mapping is built by _collect_params(op_type),
-    # so we rebuild the selected operation from the UI and refresh geometry/preview.
     try:
         handler._update_selected_operation(force=True)
     except Exception as exc:
         # SICHERHEITSFUND 2026-09-20 (LES-052 Abschnitt 3): _sync_form_to_
         # operation() rollt op.params bei einer ungueltigen Eingabe bereits
-        # korrekt zurueck, bevor sie hier erneut geworfen wird - das darf
-        # aber nicht lautlos zu "dirty" fuehren, obwohl inhaltlich nichts
-        # uebernommen wurde, und das editierte Widget darf nicht auf dem
-        # abgelehnten Wert stehen bleiben. Formular mit dem (bereits
-        # zurueckgerollten) Modellzustand neu synchronisieren, dirty NICHT
-        # markieren, bestehenden Dirty-Zustand unangetastet lassen.
+        # zurueck; das Formular wird mit dem Modellzustand neu
+        # synchronisiert, nichts wird dirty.
         try:
-            handler._log(f"[LatheEasyStep][debug] param change rejected: widget={name} op_type={op.op_type} row={idx}: {exc!r}", level="warning")
+            handler._log(f"[LatheEasyStep][debug] param change rejected: op_type={op.op_type} row={idx}: {exc!r}", level="warning")
         except Exception:
             pass
         try:
@@ -466,16 +517,8 @@ def handle_param_change(handler) -> None:
         except Exception:
             pass
         return
-    if name.endswith("_spindle_mode"):
-        try:
-            handler._update_spindle_mode_visibility()
-        except Exception:
-            pass
     try:
-        if op.op_type == OpType.PROGRAM_HEADER:
-            handler._mark_dirty(program=True)
-        else:
-            handler._mark_dirty(operation_index=idx)
+        handler._update_spindle_mode_visibility()
     except Exception:
         pass
 
@@ -499,6 +542,7 @@ def handle_move_up(handler):
             ):
                 return
         handler.model.move_up(idx)
+        _swap_active_form_index(handler, idx - 1, idx)
         try:
             handler._swap_dirty_operation_indices(idx - 1, idx)
         except Exception:
@@ -530,6 +574,7 @@ def handle_move_down(handler):
             if idx >= len(operations) or getattr(operations[idx], "op_type", None) == OpType.PROGRAM_HEADER:
                 return
         handler.model.move_down(idx)
+        _swap_active_form_index(handler, idx, idx + 1)
         try:
             handler._swap_dirty_operation_indices(idx, idx + 1)
         except Exception:
@@ -554,6 +599,7 @@ def handle_new_program(handler):
         handler._current_program_path = None
         handler._current_gcode_path = None
         handler._op_row_user_selected = False
+        handler._active_form_operation_index = -1
         try:
             handler._clear_dirty_state()
         except Exception:
@@ -612,12 +658,11 @@ def handle_generate_gcode(handler):
         if callable(open_fn):
             open_fn(filepath)
         else:
-            QtWidgets.QMessageBox.information(
-                handler.root_widget or None,
-                _tr(handler, "dialog.app.title"),
-                _tr(handler, "message.gcode.saved_no_auto_open", path=filepath),
-            )
             handler._log(f"[LatheEasyStep] Hinweis: Programm geschrieben nach {filepath}, automatisches Öffnen nicht verfügbar", level="info")
+        # Erfolg in der Statuszeile statt modalem Dialog (2026-09-29).
+        handler._set_status_notice(_tr(handler, "status.gcode.saved", name=os.path.basename(filepath)))
+    except GcodeGenerationCancelled:
+        handler._set_status_notice(_tr(handler, "status.gcode.cancelled_unverified_geometry"))
     except Exception as exc:
         try:
             jump_to_error_location(handler, exc)
@@ -660,8 +705,10 @@ def describe_operation(handler, op, number=None):
             "schlichten": "finish",
             "schruppen + schlichten": "rough_finish",
         }.get(mode.strip().lower(), mode)
-        z_start = p.get("z_start", 0.0)
-        z_end = p.get("z_end", 0.0)
+        # Planen-Parameter heissen start_z/end_z (ui_params.py); z_start/z_end
+        # gab es nie - die Step-Liste zeigte deshalb immer "Z 0.0->0.0".
+        z_start = p.get("start_z", p.get("z_start", 0.0))
+        z_end = p.get("end_z", p.get("z_end", 0.0))
         coolant = _tr(handler, "operation.face.coolant_suffix") if p.get("coolant") else ""
         tool = p.get("tool", "T01")
         mode_label = _tr(handler, f"operation.face.mode.{str(mode).replace(' ', '_').replace('+', '_')}")

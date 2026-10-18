@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from qtpy import QtCore, QtGui, QtWidgets
 
-from .contour_logic import validate_contour_segments_for_profile
+from .contour_logic import contour_points, validate_contour_segments_for_profile
 from .model import OpType
 from .preview_geometry import build_contour_path
 from .presets import RELIEF_NORMS, relief_thread_sizes
 from .translations import TRANSLATIONS
 from .ui_helpers import current_language as _lang, populate_combo as _populate_combo
+from .comments import update_auto_comment
+from .ui_step_list_view import StepListView
 
 
 RELIEF_THREAD_SIZES = relief_thread_sizes()
@@ -202,48 +204,88 @@ def update_parting_ready_state(handler, *args, **kwargs) -> None:
 
 
 def update_parting_mode_visibility(handler) -> None:
-    mode_value = _combo_data_or_default(getattr(handler, "parting_mode", None), default="rough")
+    def _widget(name):
+        # Widgets aus den nachgeladenen Reiterdateien sind nicht immer als
+        # Attribut gebunden - dann ueber die Namenssuche. Befund 2026-10-01:
+        # im echten Panel war `handler.parting_mode` dabei None, die
+        # Modus-Sichtbarkeit galt immer als "Schruppen".
+        found = getattr(handler, name, None)
+        lookup = getattr(handler, "_get_widget_by_name", None)
+        if found is None and callable(lookup):
+            try:
+                found = lookup(name)
+            except Exception:
+                found = None
+        return found
+
+    mode_combo = _widget("parting_mode")
+    mode_value = _combo_data_or_default(mode_combo, default="rough")
     if str(mode_value or "").strip() == "":
-        mode_idx = handler.parting_mode.currentIndex() if handler.parting_mode else 0
+        mode_idx = mode_combo.currentIndex() if mode_combo else 0
         mode_value = {0: "rough", 1: "finish", 2: "rough_finish"}.get(mode_idx, "rough")
     show_roughing = str(mode_value).strip().lower() in {"rough", "rough_finish"}
-    undercut_mode = _combo_data_or_default(getattr(handler, "parting_undercut_mode", None), default="")
+    undercut_mode = _combo_data_or_default(_widget("parting_undercut_mode"), default="")
     show_separate_relief = undercut_mode == "separate"
+
+    allow_box = _widget("parting_allow_undercut")
+    is_checked = getattr(allow_box, "isChecked", None)
+    allow_undercut = bool(callable(is_checked) and is_checked())
+    show_finishing = str(mode_value).strip().lower() in {"finish", "rough_finish"}
+    # Vorraeumen (2026-10-01): beim Schlichten mit "Hinterschnitt erlauben"
+    # raeumt das Schlichtwerkzeug nicht geschruppte Hinterschnitte/Freistiche
+    # in begrenzten Zustellungen vor.
+    show_preclear = show_finishing and allow_undercut
+    for widget in (_widget("label_parting_preclear_depth"), _widget("parting_preclear_depth")):
+        if widget is not None:
+            widget.setVisible(show_preclear)
+    # Eintauchvorschub nur, wo eingetaucht wird: Hinterschnitt erlauben oder
+    # Freistich "Voll in Kontur" beim Schruppen, Vorraeumen beim Schlichten.
+    show_plunge = (show_roughing and (allow_undercut or undercut_mode == "full")) or show_preclear
+    for widget in (_widget("label_parting_plunge_feed"), _widget("parting_plunge_feed")):
+        if widget is not None:
+            widget.setVisible(show_plunge)
+    # "Hinterschnitt erlauben" und Hinterschnitt-Modus wirken auch beim
+    # reinen Schlichten (Freistich in der Schlichtkontur, Vorraeumen,
+    # Hinterschnitt hinter groesserem Durchmesser) - dort bisher verborgen.
     for widget in (
-        handler.label_parting_depth,
-        handler.parting_depth_per_pass,
-        handler.label_parting_pause,
-        handler.parting_pause_enabled,
-        handler.label_parting_pause_distance,
-        handler.parting_pause_distance,
-        handler.label_parting_slice_strategy,
-        handler.parting_slice_strategy,
-        getattr(handler, "label_parting_allow_undercut", None),
-        handler.parting_allow_undercut,
-        getattr(handler, "label_parting_finish_allow_x", None),
-        getattr(handler, "parting_finish_allow_x", None),
-        getattr(handler, "label_parting_finish_allow_z", None),
-        getattr(handler, "parting_finish_allow_z", None),
-        getattr(handler, "label_parting_undercut_mode", None),
-        getattr(handler, "parting_undercut_mode", None),
-        getattr(handler, "label_parting_output_preference", None),
-        getattr(handler, "parting_output_preference", None),
+        _widget("label_parting_allow_undercut"),
+        _widget("parting_allow_undercut"),
+        _widget("label_parting_undercut_mode"),
+        _widget("parting_undercut_mode"),
+    ):
+        if widget is not None:
+            widget.setVisible(show_roughing or show_finishing)
+    for widget in (
+        _widget("label_parting_depth"),
+        _widget("parting_depth_per_pass"),
+        _widget("label_parting_pause"),
+        _widget("parting_pause_enabled"),
+        _widget("label_parting_pause_distance"),
+        _widget("parting_pause_distance"),
+        _widget("label_parting_slice_strategy"),
+        _widget("parting_slice_strategy"),
+        _widget("label_parting_finish_allow_x"),
+        _widget("parting_finish_allow_x"),
+        _widget("label_parting_finish_allow_z"),
+        _widget("parting_finish_allow_z"),
+        _widget("label_parting_output_preference"),
+        _widget("parting_output_preference"),
     ):
         if widget is not None:
             widget.setVisible(show_roughing)
     for widget in (
-        getattr(handler, "label_parting_undercut_tool", None),
-        getattr(handler, "parting_undercut_tool", None),
-        getattr(handler, "label_parting_undercut_spindle", None),
-        getattr(handler, "parting_undercut_spindle", None),
-        getattr(handler, "label_parting_undercut_feed", None),
-        getattr(handler, "parting_undercut_feed", None),
-        getattr(handler, "label_parting_optional_stop_before_undercut", None),
-        getattr(handler, "parting_optional_stop_before_undercut", None),
+        _widget("label_parting_undercut_tool"),
+        _widget("parting_undercut_tool"),
+        _widget("label_parting_undercut_spindle"),
+        _widget("parting_undercut_spindle"),
+        _widget("label_parting_undercut_feed"),
+        _widget("parting_undercut_feed"),
+        _widget("label_parting_optional_stop_before_undercut"),
+        _widget("parting_optional_stop_before_undercut"),
     ):
         if widget is not None:
             widget.setVisible(show_roughing and show_separate_relief)
-    for hidden_widget in (getattr(handler, "label_parting_slice_step", None), getattr(handler, "parting_slice_step", None)):
+    for hidden_widget in (_widget("label_parting_slice_step"), _widget("parting_slice_step")):
         if hidden_widget is not None:
             hidden_widget.setVisible(False)
 
@@ -297,62 +339,77 @@ def init_contour_table(handler) -> None:
         pass
 
 
-def _mark_selected_contour_operation_dirty(handler) -> None:
-    """Nach einem bereits erfolgreich durchgelaufenen `_update_selected_
-    operation()`-Aufruf den betroffenen Step dirty markieren - aber nur,
-    wenn dabei tatsaechlich ein bestehender, ausgewaehlter Kontur-Step
-    synchronisiert wurde (nicht bei einer noch nicht hinzugefuegten neuen
-    Kontur, wo `_update_selected_operation()` ein reiner No-Op ist). Wird
-    diese Funktion nicht erreicht, weil der Sync-Aufruf davor eine
-    Exception geworfen hat, bleibt automatisch alles unveraendert - LES-052
-    Abschnitt 3 (Audit 2026-09-20): `add_segment()`/`move_up()`/
-    `move_down()`/Start-X/Z bekommen bewusst keine zusaetzliche
-    Fehlerbehandlung fuer nur theoretische Exception-Risiken, nur die
-    bestaetigt fehlende Dirty-Markierung."""
-    idx = handler._selected_operation_index()
-    if idx < 0 or not handler._op_row_user_selected:
-        return
-    try:
-        handler._mark_dirty(operation_index=idx)
-    except Exception:
-        pass
+def _bound_contour_index(handler) -> int:
+    """Index des Kontur-Steps, dem das Formular gehoert, sonst -1 (Entwurf
+    einer neuen Kontur). Seit 2026-09-29 bestimmt die Formularbindung das
+    Ziel, nicht mehr die Listenzeile plus `_op_row_user_selected`."""
+    idx = getattr(handler, "_active_form_operation_index", -1)
+    operations = getattr(getattr(handler, "model", None), "operations", None) or []
+    if 0 <= idx < len(operations) and operations[idx].op_type == OpType.CONTOUR:
+        return idx
+    return -1
+
+
+def contour_name_taken(handler, name, *, ignore_index: int = -1) -> bool:
+    wanted = str(name or "").strip()
+    if not wanted:
+        return False
+    return any(
+        index != ignore_index
+        and op.op_type == OpType.CONTOUR
+        and str(op.params.get("name") or "").strip() == wanted
+        for index, op in enumerate(handler.model.operations)
+    )
 
 
 def _sync_selected_contour_operation_or_restore(handler) -> None:
-    """Wie `_mark_selected_contour_operation_dirty()`, aber fuer Aufrufer,
-    bei denen ein Fehlschlag bestaetigt real reproduzierbar ist (LES-052
-    Abschnitt 3, Audit 2026-09-21): ein direkter Zellen-Text-Edit
-    (`handle_contour_table_change()`, ueber `itemChanged`) oder ein
-    Kantentyp-Wechsel (`handle_contour_edge_change()`) kann ueber eine
-    ANDERE, nicht die gerade bearbeitete Zeile mit bereits vorhandenem
-    ungueltigem Text scheitern - reproduziert mit `finite_float()`
-    ("Kontur Zeile N: ungueltige Zahl '...'.") ueber `_collect_contour_
-    segments()`. `sync_form_to_operation()` rollt `op.params` dabei bereits
-    korrekt zurueck; hier wird zusaetzlich die TABELLE ueber die
-    vorhandene Formular-Ladefunktion (`_load_params_to_form()`, dispatcht
-    fuer CONTOUR an `_load_contour_operation_to_form()`) aus dem
-    unveraenderten `op.params` wiederhergestellt, damit Modell und
-    sichtbare Tabelle wieder denselben Zustand zeigen. Nur bei Erfolg wird
-    dirty markiert; bei einem Fehlschlag bleibt ein bestehender
-    Dirty-Zustand unangetastet."""
-    idx = handler._selected_operation_index()
-    active = idx >= 0 and handler._op_row_user_selected
+    """Kontur-Aenderung in den gebundenen Kontur-Step uebernehmen. Ein
+    direkter Zellen-Text-Edit (`handle_contour_table_change()`) oder ein
+    Kantentyp-Wechsel kann ueber eine ANDERE Zeile mit ungueltigem Text
+    scheitern (LES-052 Abschnitt 3, Audit 2026-09-21);
+    `sync_form_to_operation()` rollt `op.params` dann zurueck, hier wird
+    zusaetzlich die Tabelle aus dem unveraenderten Step wiederhergestellt.
+    Dirty markiert `sync_form_to_operation()` bei inhaltlicher Aenderung."""
+    idx = _bound_contour_index(handler)
     try:
         handler._update_selected_operation()
     except Exception as exc:
         handler._log(f"[LatheEasyStep][debug] Kontur-Aenderung abgelehnt (Step {idx}): {exc!r}", level="warning")
-        if active:
-            op = handler.model.operations[idx]
+        if idx >= 0:
             try:
-                handler._load_params_to_form(op)
+                handler._load_params_to_form(handler.model.operations[idx])
             except Exception:
                 pass
-        return
-    if active:
+
+
+def handle_contour_new(handler) -> None:
+    """"Neue Kontur" (Funktionsaudit 2026-09-29): das Formular wird Entwurf
+    einer neuen, leeren Kontur. Ein bisher bearbeiteter Step wird vorher
+    abgeglichen und losgeloest (wie beim Reiterwechsel); danach leert die
+    Aktion nur das Formular (Segmente, Name) - kein vorhandener Step wird
+    veraendert. Vorher musste jede vorbefuellte Zeile einzeln geloescht
+    werden."""
+    from .ui_selection import release_form_binding
+
+    release_form_binding(handler, None)
+    handler._ensure_contour_widgets()
+    table = handler.contour_segments
+    if table is not None:
+        table.blockSignals(True)
         try:
-            handler._mark_dirty(operation_index=idx)
-        except Exception:
-            pass
+            table.setRowCount(0)
+        finally:
+            table.blockSignals(False)
+    name = getattr(handler, "contour_name", None)
+    if name is not None:
+        name.blockSignals(True)
+        try:
+            name.clear()
+        finally:
+            name.blockSignals(False)
+    handler._contour_row_user_selected = False
+    handler._update_contour_preview_temp()
+    handler._sync_contour_edge_controls()
 
 
 def handle_contour_add_segment(handler) -> None:
@@ -362,13 +419,21 @@ def handle_contour_add_segment(handler) -> None:
         return
     handler._init_contour_table()
     row = table.rowCount()
-    existing_segments = handler._collect_contour_segments()
-    x0 = handler.contour_start_x.value() if handler.contour_start_x else 0.0
-    z0 = handler.contour_start_z.value() if handler.contour_start_z else 0.0
-    last_x = float(existing_segments[-1].get("x", x0)) if existing_segments else x0
-    last_z = float(existing_segments[-1].get("z", z0)) if existing_segments else z0
-    default_x = last_x
-    default_z = last_z
+    # Bedienfehler-Block 2026-10-05: das neue Segment beginnt und endet am
+    # aktuellen Konturende (Nullsegment), in beiden Eingabearten gleich -
+    # absolut der Endpunkt, inkrementell Delta 0/0. Bisher wurden die
+    # Rohwerte der Vorzeile kopiert; inkrementell entstand dadurch ein
+    # weiteres gleich langes Segment.
+    mode_widget = getattr(handler, "contour_coord_mode", None)
+    if mode_widget is not None and mode_widget.currentIndex() == 1:
+        default_x = default_z = 0.0
+    else:
+        try:
+            default_x, default_z = contour_points(_contour_params_from_form(handler))[-1]
+        except Exception:
+            # ungueltige Zelle: am Startpunkt beginnen (Anwender korrigiert ohnehin)
+            default_x = handler.contour_start_x.value() if handler.contour_start_x else 0.0
+            default_z = handler.contour_start_z.value() if handler.contour_start_z else 0.0
     table.insertRow(row)
 
     def _mk_item(text):
@@ -440,7 +505,6 @@ def handle_contour_add_segment(handler) -> None:
         pass
     handler._contour_row_user_selected = False
     handler._update_selected_operation()
-    _mark_selected_contour_operation_dirty(handler)
     handler._update_contour_preview_temp()
     handler._sync_contour_edge_controls()
 
@@ -485,7 +549,6 @@ def handle_contour_move_up(handler) -> None:
     table.removeRow(row + 1)
     table.setCurrentCell(row - 1, 0)
     handler._update_selected_operation()
-    _mark_selected_contour_operation_dirty(handler)
     handler._update_contour_preview_temp()
 
 
@@ -510,7 +573,6 @@ def handle_contour_move_down(handler) -> None:
     table.removeRow(row)
     table.setCurrentCell(row + 1, 0)
     handler._update_selected_operation()
-    _mark_selected_contour_operation_dirty(handler)
     handler._update_contour_preview_temp()
     handler._sync_contour_edge_controls()
 
@@ -539,23 +601,42 @@ def handle_contour_start_change(handler, *args, **kwargs) -> None:
     `handle_selection_change()` markiert nicht dirty). Diese zusaetzliche
     Anbindung synchronisiert wie jede andere Kontur-Aenderung."""
     handler._update_selected_operation()
-    _mark_selected_contour_operation_dirty(handler)
 
 
 def handle_contour_name_change(handler, *args, **kwargs) -> None:
-    """LES-052 Abschnitt 3 (Audit 2026-09-21, bestaetigter Fund):
-    contour_name ist ein fachlicher Bestandteil des gespeicherten Steps
-    (`op.params["name"]`, ueber `_collect_params(OpType.CONTOUR)` gelesen,
-    siehe `ui_params.py`) - er identifiziert die Kontur fuer verweisende
-    ABSPANEN-Operationen (`contour_name`-Parameter,
-    `_current_parting_contour_name()`/`available_contour_names()`), ist
-    also keine reine Anzeige-/Metadatenangabe. War aber wie Start-X/Z nur
-    an `_update_contour_preview_temp()`/`_update_parting_contour_choices()`
-    angebunden - eine Umbenennung aktualisierte nie zuverlaessig das
-    Modell eines bereits bestehenden, ausgewaehlten Kontur-Steps und nie
-    dessen Dirty-State."""
+    """Der Konturname identifiziert die Kontur fuer verweisende
+    ABSPANEN-Steps (`contour_name`). Anwenderpruefung 2026-09-29: das
+    Umbenennen der gebundenen Kontur liess diese Verweise auf dem alten
+    Namen stehen (Kontur danach nicht mehr auffindbar). Verweise ziehen
+    jetzt mit; ein leerer oder bereits von einer anderen Kontur belegter
+    Name wird (noch) nicht uebernommen - beim Tippen eines neuen Namens
+    koennen Zwischenstaende kurz kollidieren."""
+    idx = _bound_contour_index(handler)
+    if idx < 0:
+        return
+    op = handler.model.operations[idx]
+    old = str(op.params.get("name") or "").strip()
+    widget = getattr(handler, "contour_name", None)
+    new = str(widget.text() if widget is not None else "").strip()
+    if not new or (new != old and contour_name_taken(handler, new, ignore_index=idx)):
+        return
     handler._update_selected_operation()
-    _mark_selected_contour_operation_dirty(handler)
+    if not old or new == old or str(op.params.get("name") or "").strip() != new:
+        return
+    for index, other in enumerate(handler.model.operations):
+        if other.op_type == OpType.ABSPANEN and str(other.params.get("contour_name") or "").strip() == old:
+            other.params["contour_name"] = new
+            try:
+                description = handler._describe_operation(other, index + 1)
+                StepListView(handler).set_item_text(index, description)
+                update_auto_comment(other, description)
+                handler._mark_dirty(operation_index=index)
+            except Exception:
+                pass
+    try:
+        handler._update_parting_contour_choices()
+    except Exception:
+        pass
 
 
 def handle_contour_row_select(handler, *args, **kwargs) -> None:
@@ -637,7 +718,7 @@ def sync_contour_edge_controls(handler) -> None:
         handler.contour_edge_type.setCurrentIndex(idx)
         handler.contour_edge_type.blockSignals(False)
     edge_data_ctrl = _combo_data_or_default(handler.contour_edge_type, default=edge_data)
-    enable_size = edge_data_ctrl in {"chamfer", "radius"}
+    enable_size = edge_data_ctrl in {"chamfer", "radius"} or edge_data == "chamfer_legacy"
     if handler.label_contour_edge_size:
         handler.label_contour_edge_size.setVisible(True)
         handler.label_contour_edge_size.setEnabled(True)
@@ -647,3 +728,114 @@ def sync_contour_edge_controls(handler) -> None:
         handler.contour_edge_size.setEnabled(enable_size)
         handler.contour_edge_size.setValue(size_val)
         handler.contour_edge_size.blockSignals(False)
+
+
+# --- Grafische Konturpunkt-Bearbeitung (2026-10-04) ---------------------------
+# Die Vorschau liefert Werkstueckkoordinaten (X Durchmesser, Z; bei aktivem
+# Fang bereits gerastert). Geschrieben wird ausschliesslich in die bestehenden
+# Kontur-Eingaben (Startpunkt, Tabellenzeilen) - danach laeuft derselbe Weg wie
+# bei einer Tabelleneingabe (Modell-Sync, Dirty-State, Vorschau). Nur eine
+# Benutzeraktion (Klick/Ziehen) aendert Koordinaten; Laden oder Einschalten von
+# Raster/Fang aendert nichts.
+
+def _contour_params_from_form(handler) -> dict:
+    start_x = getattr(handler, "contour_start_x", None)
+    start_z = getattr(handler, "contour_start_z", None)
+    mode = getattr(handler, "contour_coord_mode", None)
+    return {
+        "start_x": start_x.value() if start_x is not None else 0.0,
+        "start_z": start_z.value() if start_z is not None else 0.0,
+        "coord_mode": mode.currentIndex() if mode is not None else 0,
+        "segments": handler._collect_contour_segments(),
+    }
+
+
+def contour_edit_points(handler) -> list:
+    """Absolute Konturpunkte (Start + Segmentenden) der Kontur im Formular,
+    nur im Kontur-Reiter; sonst leer (keine Bearbeitung)."""
+    try:
+        if handler._current_op_type() != OpType.CONTOUR:
+            return []
+        return contour_points(_contour_params_from_form(handler))
+    except Exception:
+        return []
+
+
+def _set_cell(table, row: int, column: int, value: float) -> None:
+    item = table.item(row, column)
+    if item is None:
+        item = QtWidgets.QTableWidgetItem("")
+        table.setItem(row, column, item)
+    item.setText(f"{value:.3f}")
+
+
+def _write_contour_point(handler, index: int, x: float, z: float, points: list, incremental: bool) -> None:
+    """Punkt index (0 = Start, i = Ende von Zeile i-1) auf (x, z) setzen; bei
+    inkrementeller Eingabe die Folgezeile so nachfuehren, dass der naechste
+    Punkt an seiner Stelle bleibt."""
+    table = handler.contour_segments
+    if index == 0:
+        for widget, value in ((handler.contour_start_x, x), (handler.contour_start_z, z)):
+            if widget is not None:
+                widget.blockSignals(True)
+                try:
+                    widget.setValue(value)
+                finally:
+                    widget.blockSignals(False)
+    else:
+        prev_x, prev_z = points[index - 1]
+        _set_cell(table, index - 1, 1, x - prev_x if incremental else x)
+        _set_cell(table, index - 1, 2, z - prev_z if incremental else z)
+    if incremental and index + 1 < len(points):
+        next_x, next_z = points[index + 1]
+        _set_cell(table, index, 1, next_x - x)
+        _set_cell(table, index, 2, next_z - z)
+
+
+def _after_contour_point_edit(handler, start_changed: bool) -> None:
+    if start_changed:
+        handler._handle_contour_start_change()
+    handler._handle_contour_table_change()
+
+
+def contour_edit_move_point(handler, index: int, x: float, z: float) -> None:
+    if handler._current_op_type() != OpType.CONTOUR or handler.contour_segments is None:
+        return
+    params = _contour_params_from_form(handler)
+    try:
+        points = contour_points(params)
+    except Exception:
+        return
+    if not 0 <= index < len(points):
+        return
+    table = handler.contour_segments
+    table.blockSignals(True)
+    try:
+        _write_contour_point(handler, index, float(x), float(z), points, int(params["coord_mode"]) == 1)
+    finally:
+        table.blockSignals(False)
+    _after_contour_point_edit(handler, index == 0)
+
+
+def contour_edit_add_point(handler, x: float, z: float) -> None:
+    """Neues Segment am Konturende mit Endpunkt (x, z) - wie "Segment
+    hinzufuegen", danach die Koordinaten des Klicks."""
+    if handler._current_op_type() != OpType.CONTOUR or handler.contour_segments is None:
+        return
+    params = _contour_params_from_form(handler)
+    try:
+        points = contour_points(params)
+    except Exception:
+        return
+    table = handler.contour_segments
+    table.blockSignals(True)
+    try:
+        handler._handle_contour_add_segment()
+        row = table.rowCount() - 1
+        last_x, last_z = points[-1]
+        incremental = int(params["coord_mode"]) == 1
+        _set_cell(table, row, 1, float(x) - last_x if incremental else float(x))
+        _set_cell(table, row, 2, float(z) - last_z if incremental else float(z))
+    finally:
+        table.blockSignals(False)
+    _after_contour_point_edit(handler, False)

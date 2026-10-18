@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Tuple
 
 from .contour_features import _tessellate_arc, primitive_to_points
 from .contour_logic import build_contour_path as build_contour_primitives
-from .gcode_utils import is_internal_side, is_left_hand
+from .gcode_utils import is_internal_side, is_left_hand, resolve_retract_plane
 from .model import OpType, Operation
 from .face_geometry import face_primitives
 
@@ -250,23 +250,25 @@ def offset_polygons_to_screen(
 
 
 LEGEND_ENTRIES: Tuple[Dict[str, object], ...] = (
-    {"label": "Werkzeugweg", "color": (0, 255, 0), "width": 2, "style": "solid"},
-    {"label": "Werkstück", "color": (70, 155, 255), "width": 2, "style": "solid"},
-    {"label": "Hilfsgeometrie", "color": (145, 145, 145), "width": 1, "style": "dashdot"},
-    {"label": "Aktiv", "color": (255, 0, 0), "width": 2, "style": "solid"},
-    {"label": "Rohteil", "color": (180, 180, 180), "width": 1, "style": "solid"},
-    {"label": "Rückzug", "color": (0, 255, 255), "width": 1, "style": "dash"},
-    {"label": "Schruppkontur", "color": (240, 180, 0), "width": 2, "style": "dash"},
-    {"label": "Freistich", "color": (0, 190, 255), "width": 2, "style": "solid"},
-    {"label": "Bearbeitungslinie", "color": (255, 0, 0), "width": 1, "style": "dash"},
-    {"label": "Futter-Sperrzone", "color": (200, 60, 220), "width": 1, "style": "dashdot"},
+    {"label_key": "runtime.preview.legend.tool_path", "color": (0, 255, 0), "width": 2, "style": "solid"},
+    {"label_key": "runtime.preview.legend.workpiece", "color": (70, 155, 255), "width": 2, "style": "solid"},
+    {"label_key": "runtime.preview.legend.aux_geometry", "color": (145, 145, 145), "width": 1, "style": "dashdot"},
+    {"label_key": "runtime.preview.legend.active", "color": (255, 0, 0), "width": 2, "style": "solid"},
+    {"label_key": "runtime.preview.legend.stock", "color": (180, 180, 180), "width": 1, "style": "solid"},
+    {"label_key": "runtime.preview.legend.retract", "color": (0, 255, 255), "width": 1, "style": "dash"},
+    {"label_key": "runtime.preview.legend.roughing_contour", "color": (240, 180, 0), "width": 2, "style": "dash"},
+    {"label_key": "runtime.preview.legend.relief", "color": (0, 190, 255), "width": 2, "style": "solid"},
+    {"label_key": "runtime.preview.legend.machining_line", "color": (255, 0, 0), "width": 1, "style": "dash"},
+    {"label_key": "runtime.preview.legend.chuck_nogo", "color": (200, 60, 220), "width": 1, "style": "dashdot"},
 )
-"""LES-051: reiner Datenvertrag fuer die Vorschau-Legende - Label, RGB-Farbe,
-Linienbreite und ein Qt-freier Stilname (`solid`/`dash`/`dashdot`). Vorher
-wurden diese Werte direkt als `QPen`/`QColor`-Objekte in `preview_widget.py`s
-`paintEvent()` konstruiert; jetzt liest der Qt-Adapter nur noch aus dieser
-Liste. Bewusst NICHT gleichzeitig uebersetzt (eigenes, separates Thema -
-die Legende war schon vorher rein Deutsch und ungebunden an `_tr()`, siehe
+"""LES-051: reiner Datenvertrag fuer die Vorschau-Legende - `.lng`-Schluessel,
+RGB-Farbe, Linienbreite und ein Qt-freier Stilname (`solid`/`dash`/
+`dashdot`). Vorher wurden diese Werte direkt als `QPen`/`QColor`-Objekte in
+`preview_widget.py`s `paintEvent()` konstruiert; jetzt liest der Qt-Adapter
+nur noch aus dieser Liste. `label_key` statt `label`, damit dieses Modul
+Qt-frei bleibt (`translations.py` importiert transitiv `qtpy` ueber
+`ui_static.py` und wuerde diese Garantie brechen) - `preview_widget.py` loest
+den Schluessel beim Zeichnen auf (ID-only-Vollaudit 2026-09-21, siehe
 TODO.md LES-044)."""
 
 
@@ -323,6 +325,10 @@ hartkodiert."""
 
 PREVIEW_CHROME_STYLES: Dict[str, Dict[str, object]] = {
     "side_axes": {"color": (80, 80, 80), "width": 1, "style": "solid"},
+    "side_grid_minor": {"color": (38, 38, 38), "width": 1, "style": "solid"},
+    "side_grid_major": {"color": (62, 62, 62), "width": 1, "style": "solid"},
+    "side_edit_point": {"color": (0, 200, 255), "width": 2, "style": "solid"},
+    "side_edit_cursor": {"color": (255, 255, 255), "width": 1, "style": "solid"},
     "side_tick": {"color": (100, 100, 100), "width": 1, "style": "solid"},
     "side_axis_label": {"color": (160, 160, 160), "width": 1, "style": "solid"},
     "side_slice_line": {"color": (255, 180, 0), "width": 2, "style": "dash"},
@@ -396,15 +402,16 @@ def legend_layout(
 
 
 STATUS_BOX_STYLE: Dict[str, object] = {
-    "header": "Warnungen",
+    "header_key": "runtime.preview.status.header",
     "border_color": (180, 80, 20),
     "fill_color": (255, 240, 210, 220),
     "text_color": (90, 40, 0),
 }
 """LES-051: reiner Datenvertrag fuer die Status-/Warnungsbox (Randfarbe,
 Fuellfarbe inkl. Alpha, Textfarbe, Kopfzeile) - analog zu LEGEND_ENTRIES.
-`paintEvent()` konstruiert daraus nur noch `QPen`/`QColor`/`QBrush`. Bewusst
-NICHT gleichzeitig uebersetzt (eigenes Thema, siehe LES-044)."""
+`paintEvent()` konstruiert daraus nur noch `QPen`/`QColor`/`QBrush`.
+`header_key` statt `header` - `preview_widget.py` loest den `.lng`-Schluessel
+beim Zeichnen auf (ID-only-Vollaudit 2026-09-21, siehe TODO.md LES-044)."""
 
 
 def status_message_layout(messages, *, widget_width: float) -> Dict[str, object] | None:
@@ -444,6 +451,152 @@ def side_view_to_screen(
     screen_x = float(left) + (float(z_value) - float(viewport["min_z"])) * scale
     screen_y = float(bottom) - (x_display - float(viewport["min_x"])) * scale
     return (screen_x, screen_y)
+
+
+def side_screen_to_view(
+    screen_x: float,
+    screen_y: float,
+    viewport: Dict[str, float],
+    *,
+    left: float,
+    bottom: float,
+) -> Point:
+    """Umkehrung von side_view_to_screen: Bildschirmpunkt -> (X-Anzeige-
+    koordinate = Radius, Z). Dieselbe Abbildung wie fuer die Geometrie."""
+    scale = max(float(viewport["scale"]), 1e-12)
+    z_value = float(viewport["min_z"]) + (float(screen_x) - float(left)) / scale
+    x_display = float(viewport["min_x"]) + (float(bottom) - float(screen_y)) / scale
+    return (x_display, z_value)
+
+
+def side_visible_bounds(
+    viewport: Dict[str, float], *, left: float, top: float, right: float, bottom: float
+) -> Dict[str, float]:
+    """Tatsaechlich sichtbarer Werkstueckbereich des Zeichenrechtecks (aus der
+    Umkehrabbildung) - Skala und Achskreuz richten sich danach, nicht nach dem
+    eingepassten Datenfenster, das nach Zoom/Pan nur einen Teil zeigt."""
+    x_low, z_low = side_screen_to_view(left, bottom, viewport, left=left, bottom=bottom)
+    x_high, z_high = side_screen_to_view(right, top, viewport, left=left, bottom=bottom)
+    return {"min_x": x_low, "max_x": x_high, "min_z": z_low, "max_z": z_high}
+
+
+def tick_label_text(value: float, step: float) -> str:
+    """Beschriftung mit so vielen Nachkommastellen, wie die Teilung braucht
+    (Teilung 0,5 -> eine Stelle): bisher ".0f", bei starkem Zoom wurden
+    -29,5 als "-30" und Ø16,8 als "17" beschriftet."""
+    decimals = 0
+    while decimals < 4 and abs(round(step * 10 ** decimals) - step * 10 ** decimals) > 1e-6:
+        decimals += 1
+    text = f"{value:.{decimals}f}"
+    return f"{0.0:.{decimals}f}" if float(text) == 0.0 else text
+
+
+# --- Raster / Fang / Mausposition (Kontur-Bearbeitung, 2026-10-04) ----------
+# Grundprinzip: die dargestellte Werkstueckgeometrie ist die Quelle der
+# Wahrheit. Geometrie, Raster, Skala, Mausposition, Punktauswahl und Fang
+# verwenden ausschliesslich side_view_to_screen()/side_screen_to_view() mit dem
+# navigierten Viewport - keine eigene Bildschirmrechnung. X gegenueber dem
+# Benutzer immer als Durchmesser (x_is_diameter), intern Radius.
+
+GRID_STEPS_MM = (0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0)
+
+
+def _step_decimals(step: float) -> int:
+    decimals = 0
+    while decimals < 6 and abs(round(step * 10 ** decimals) - step * 10 ** decimals) > 1e-9:
+        decimals += 1
+    return decimals
+
+
+def snap_to_grid(value: float, step: float) -> float:
+    """Naechster Rasterwert (Vielfaches von step) in Werkstueckkoordinaten.
+    Genau in der Mitte zwischen zwei Rasterwerten: vom Nullpunkt weg
+    (symmetrisch fuer positive und negative Werte). Ergebnis auf die
+    Stellen der Rasterweite gerundet (kein 0,30000000000000004)."""
+    if step <= 0.0:
+        return float(value)
+    ratio = abs(float(value)) / float(step)
+    count = math.floor(ratio + 0.5 + 1e-9)
+    result = math.copysign(count * float(step), float(value))
+    result = round(result, _step_decimals(float(step)) + 1)
+    return 0.0 if result == 0.0 else result
+
+
+def screen_to_workpiece(
+    screen_x: float, screen_y: float, viewport: Dict[str, float], *, left: float, bottom: float,
+    x_is_diameter: bool = True,
+) -> Point:
+    """Bildschirmpunkt -> Werkstueckkoordinate (X wie angezeigt: Durchmesser,
+    Z). Dieselbe Umkehrabbildung wie Skala und Achskreuz."""
+    x_display, z_value = side_screen_to_view(screen_x, screen_y, viewport, left=left, bottom=bottom)
+    return (x_display * (2.0 if x_is_diameter else 1.0), z_value)
+
+
+def effective_grid_step(step: float, span: float, max_lines: int = 150) -> float:
+    """Sichtbare Rasterweite: die eingestellte Weite, bei starkem Herauszoomen
+    um 2/5/10-Faktoren vergroebert, bis hoechstens max_lines Linien sichtbar
+    sind (der Fang bleibt bei der eingestellten Weite)."""
+    if step <= 0.0 or span <= 0.0:
+        return step
+    factors = (1, 2, 5)
+    power = 1.0
+    while True:
+        for factor in factors:
+            candidate = step * factor * power
+            if span / candidate <= max_lines:
+                return candidate
+        power *= 10.0
+
+
+def side_grid_lines(
+    viewport: Dict[str, float], *, left: float, top: float, right: float, bottom: float,
+    step: float, x_is_diameter: bool = True, max_lines: int = 150,
+) -> Dict[str, list]:
+    """Rasterlinien im sichtbaren Bereich, verankert an Werkstueckkoordinaten
+    (Vielfache der Rasterweite; X als Durchmesser). Jede Linie: (Werkstueck-
+    wert, Bildschirmlinie, Hauptlinie?). Hauptlinie = Vielfaches der 10-fachen
+    sichtbaren Weite."""
+    bounds = side_visible_bounds(viewport, left=left, top=top, right=right, bottom=bottom)
+    factor = 2.0 if x_is_diameter else 1.0
+    result: Dict[str, list] = {"z": [], "x": [], "step_z": 0.0, "step_x": 0.0}
+    if step <= 0.0:
+        return result
+    step_z = effective_grid_step(step, bounds["max_z"] - bounds["min_z"], max_lines)
+    step_x = effective_grid_step(step, (bounds["max_x"] - bounds["min_x"]) * factor, max_lines)
+    result["step_z"], result["step_x"] = step_z, step_x
+
+    def multiples(low: float, high: float, grid: float) -> List[float]:
+        first, last = math.ceil(low / grid - 1e-9), math.floor(high / grid + 1e-9)
+        return [round(k * grid, _step_decimals(grid) + 1) + 0.0 for k in range(int(first), int(last) + 1)]
+
+    def is_major(value: float, grid: float) -> bool:
+        ratio = value / (grid * 10.0)
+        return abs(ratio - round(ratio)) < 1e-6
+
+    for z_value in multiples(bounds["min_z"], bounds["max_z"], step_z):
+        line = (side_view_to_screen(bounds["min_x"], z_value, viewport, left=left, bottom=bottom, x_is_display=True),
+                side_view_to_screen(bounds["max_x"], z_value, viewport, left=left, bottom=bottom, x_is_display=True))
+        result["z"].append((z_value, line, is_major(z_value, step_z)))
+    for x_user in multiples(bounds["min_x"] * factor, bounds["max_x"] * factor, step_x):
+        line = (side_view_to_screen(x_user, bounds["min_z"], viewport, left=left, bottom=bottom, x_is_diameter=x_is_diameter),
+                side_view_to_screen(x_user, bounds["max_z"], viewport, left=left, bottom=bottom, x_is_diameter=x_is_diameter))
+        result["x"].append((x_user, line, is_major(x_user, step_x)))
+    return result
+
+
+def nearest_screen_point(
+    points: List[Point], screen_x: float, screen_y: float, viewport: Dict[str, float], *,
+    left: float, bottom: float, x_is_diameter: bool = True, max_distance: float = 8.0,
+) -> int | None:
+    """Index des Werkstueckpunkts (X wie angezeigt, Z), der auf dem Bildschirm
+    hoechstens max_distance Pixel vom Mauspunkt entfernt liegt (naechster)."""
+    best, best_index = float(max_distance), None
+    for index, (x_user, z_value) in enumerate(points):
+        px, py = side_view_to_screen(x_user, z_value, viewport, left=left, bottom=bottom, x_is_diameter=x_is_diameter)
+        distance = math.hypot(px - screen_x, py - screen_y)
+        if distance <= best:
+            best, best_index = distance, index
+    return best_index
 
 
 def side_points_to_screen(
@@ -490,11 +643,15 @@ def point_cross_lines(point: Point, half_size: float = 4.0) -> List[Tuple[Point,
 
 
 def side_view_axis_lines(
-    viewport: Dict[str, float], *, left: float, bottom: float
+    viewport: Dict[str, float], *, left: float, bottom: float,
+    bounds: Dict[str, float] | None = None,
 ) -> Dict[str, object]:
-    """Return screen-space X/Z axes and their display-coordinate positions."""
-    min_x, max_x = float(viewport["min_x"]), float(viewport["max_x"])
-    min_z, max_z = float(viewport["min_z"]), float(viewport["max_z"])
+    """Return screen-space X/Z axes and their display-coordinate positions.
+    `bounds`: sichtbarer Bereich (side_visible_bounds); ohne Angabe das
+    Datenfenster des Viewports."""
+    area = bounds or viewport
+    min_x, max_x = float(area["min_x"]), float(area["max_x"])
+    min_z, max_z = float(area["min_z"]), float(area["max_z"])
     axis_x = 0.0 if min_x <= 0.0 <= max_x else min_x
     axis_z = 0.0 if min_z <= 0.0 <= max_z else min_z
 
@@ -535,21 +692,23 @@ def side_view_slice_line(
 def side_view_ticks(
     viewport: Dict[str, float], *, left: float, bottom: float,
     x_is_diameter: bool = True,
+    bounds: Dict[str, float] | None = None,
 ) -> Dict[str, list]:
-    """Return tick values, label values and screen positions for both axes."""
-    axes = side_view_axis_lines(viewport, left=left, bottom=bottom)
+    """Return tick values, label values and screen positions for both axes.
+    Werte sind ganzzahlige Vielfache der Teilung (kein aufaddierter
+    Rundungsfehler, kein Drift bei wiederholtem Zoom/Pan), innerhalb des
+    sichtbaren Bereichs `bounds` (ohne Angabe: Datenfenster)."""
+    area = bounds or viewport
+    axes = side_view_axis_lines(viewport, left=left, bottom=bottom, bounds=bounds)
 
     def values(minimum: float, maximum: float) -> List[float]:
         step = nice_tick_step(maximum - minimum)
-        value = (minimum // step) * step
-        result = []
-        while value <= maximum:
-            result.append(value)
-            value += step
-        return result
+        first = math.floor(minimum / step + 1e-9) if bounds is None else math.ceil(minimum / step - 1e-9)
+        last = math.floor(maximum / step + 1e-9)
+        return [round(k * step, 9) + 0.0 for k in range(int(first), int(last) + 1)]
 
     x_ticks = []
-    for value in values(float(viewport["min_x"]), float(viewport["max_x"])):
+    for value in values(float(area["min_x"]), float(area["max_x"])):
         point = side_view_to_screen(
             value, axes["axis_z"], viewport,
             left=left, bottom=bottom, x_is_display=True,
@@ -558,7 +717,7 @@ def side_view_ticks(
         x_ticks.append((value, label_value, point))
 
     z_ticks = []
-    for value in values(float(viewport["min_z"]), float(viewport["max_z"])):
+    for value in values(float(area["min_z"]), float(area["max_z"])):
         point = side_view_to_screen(
             axes["axis_x"], value, viewport,
             left=left, bottom=bottom, x_is_display=True,
@@ -577,17 +736,24 @@ def side_view_grid_layout(
     x_is_diameter: bool = True,
     slice_z: float | None = None,
 ) -> Dict[str, object]:
-    """Build the complete Qt-free axes/ticks/slice overlay draw geometry."""
-    axes = side_view_axis_lines(viewport, left=left, bottom=bottom)
+    """Build the complete Qt-free axes/ticks/slice overlay draw geometry.
+    Skala und Achskreuz beziehen sich auf den sichtbaren Bereich des
+    Zeichenrechtecks (dieselbe Abbildung wie die Geometrie, auch nach
+    Zoom/Pan); Beschriftung aus dem Werkstueckwert der Teilung."""
+    bounds = side_visible_bounds(viewport, left=left, top=top, right=right, bottom=bottom)
+    axes = side_view_axis_lines(viewport, left=left, bottom=bottom, bounds=bounds)
     ticks = side_view_ticks(
-        viewport, left=left, bottom=bottom, x_is_diameter=x_is_diameter
+        viewport, left=left, bottom=bottom, x_is_diameter=x_is_diameter, bounds=bounds
     )
+    z_step = nice_tick_step(bounds["max_z"] - bounds["min_z"])
+    x_step = nice_tick_step(bounds["max_x"] - bounds["min_x"]) * (2.0 if x_is_diameter else 1.0)
     z_ticks = []
     for value, label, point in ticks["z"]:
         px, py = point
         z_ticks.append({
             "value": value,
             "label": label,
+            "text": tick_label_text(label, z_step),
             "mark_line": ((px, py - 4.0), (px, py + 2.0)),
             "label_pos": (px - 6.0, py + 14.0),
         })
@@ -597,6 +763,7 @@ def side_view_grid_layout(
         x_ticks.append({
             "value": value,
             "label": label,
+            "text": tick_label_text(label, x_step),
             "mark_line": ((px - 2.0, py), (px + 4.0, py)),
             "label_pos": (px - 28.0, py + 4.0),
         })
@@ -769,6 +936,19 @@ def build_groove_path(params: Dict[str, float]) -> List[Point]:
     return [(diameter, z_left), (x_bottom, z_left), (x_bottom, z_right), (diameter, z_right)]
 
 
+# Bohrerspitze (LES-Definition, Vorschau, Bohrpfad und Materialstand
+# 2026-10-05): die eingegebene Bohrtiefe ist die Position der Spitze; der volle
+# Durchmesser reicht bis Tiefe + Spitzenlaenge (Spitzenwinkel 118 Grad - die
+# Werkzeugtabelle kennt keinen Spitzenwinkel).
+DRILL_POINT_HALF_ANGLE_DEG = 59.0
+
+
+def drill_tip_length(diameter: float) -> float:
+    """Axiale Laenge der Bohrerspitze bis zum vollen Durchmesser."""
+    tanv = math.tan(math.radians(DRILL_POINT_HALF_ANGLE_DEG))
+    return (max(0.0, float(diameter)) * 0.5) / tanv if abs(tanv) > 1e-12 else 0.0
+
+
 def build_drill_path(params: Dict[str, float]) -> List[Point]:
     try:
         diameter = float(params.get("diameter", 0.0) or 0.0)
@@ -786,11 +966,7 @@ def build_drill_path(params: Dict[str, float]) -> List[Point]:
     if diameter <= 1e-9:
         return [(0.0, 0.0), (0.0, depth)]
 
-    half_angle = math.radians(59.0)
-    tanv = math.tan(half_angle)
-    tip_len = 0.0
-    if abs(tanv) > 1e-12:
-        tip_len = (diameter * 0.5) / tanv
+    tip_len = drill_tip_length(diameter)
     cone_start_z = depth + tip_len
     if cone_start_z > 0.0:
         cone_start_z = 0.0
@@ -1091,12 +1267,11 @@ def build_retract_primitives(program: Dict[str, Any]) -> List[Dict[str, Any]]:
       - xra_absolute / xri_absolute / zra_absolute / zri_absolute
 
     Interpretation (matching current program header semantics):
-      - XRA (outer retract): always available; if incremental -> XA + XRA, else -> XRA
-      - XRI (inner retract): only relevant in retract mode `erweitert`/`alle`;
-        if incremental -> XI + XRI, else -> XRI
-      - ZRA (front retract): always available; if incremental -> ZA + ZRA, else -> ZRA
-      - ZRI (back retract): only relevant in retract mode `alle`;
-        if incremental -> ZI - ZRI, else -> ZRI
+      - XRA (outer retract): if incremental -> XA + XRA, else -> XRA
+      - XRI (inner retract): if incremental -> XI + XRI, else -> XRI
+      - ZRA (front retract): if incremental -> ZA + ZRA, else -> ZRA
+      - ZRI (inner retract): if incremental -> ZA + ZRI, else -> ZRI
+      (gcode_utils.resolve_retract_plane - identical to the generator)
 
     Output format:
       {"role":"retract","type":"line","p1":(x,z),"p2":(x,z)}
@@ -1142,54 +1317,24 @@ def build_retract_primitives(program: Dict[str, Any]) -> List[Dict[str, Any]]:
             _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "_is_true", exc)
             return False
 
-    # XRA (outer)
-    xra = program.get("xra", None)
-    if xra is not None:
+    # Dieselbe Aufloesung wie der Generator (gcode_utils.resolve_retract_plane,
+    # 2026-10-05): absolut der Wert, inkrementell XA/XI/ZA + Wert - auch ZRI
+    # bezieht sich auf ZA (bisher hier ZI - ZRI). Fehlende Bezuege wie bisher 0.
+    # Auch der Wert 0 ist eine Ebene (inkrementell: der Bezug selbst) - bisher
+    # nicht gezeichnet, obwohl der Generator sie benutzt.
+    resolved = dict(program)
+    resolved.update(xa=xa, xi=xi, za=za, zi=zi)
+    for key, draw in (("xra", vline), ("xri", vline), ("zra", hline), ("zri", hline)):
         try:
-            xra_f = _sf(xra)
-            if abs(xra_f) > 1e-12:
-                x = xra_f if _is_true("xra_absolute") else (xa + xra_f)
-                vline(x)
+            raw = _sf(program.get(key, None)) if program.get(key, None) is not None else None
+            if raw is None:
+                continue
+            resolved[key] = raw
+            value = resolve_retract_plane(resolved, key, missing_reference=0.0)
+            if value is not None:
+                draw(value)
         except Exception as exc:
             _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "build_retract_primitives", exc)
-            pass
-
-    # XRI (inner)
-    xri = program.get("xri", None)
-    if xri is not None:
-        try:
-            xri_f = _sf(xri)
-            if abs(xri_f) > 1e-12:
-                x = xri_f if _is_true("xri_absolute") else (xi + xri_f)
-                vline(x)
-        except Exception as exc:
-            _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "build_retract_primitives", exc)
-            pass
-
-    # ZRA (front)
-    zra = program.get("zra", None)
-    if zra is not None:
-        try:
-            zra_f = _sf(zra)
-            if abs(zra_f) > 1e-12:
-                z = zra_f if _is_true("zra_absolute") else (za + zra_f)
-                hline(z)
-        except Exception as exc:
-            _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "build_retract_primitives", exc)
-            pass
-
-    # ZRI (back)
-    zri = program.get("zri", None)
-    if zri is not None:
-        try:
-            zri_f = _sf(zri)
-            if abs(zri_f) > 1e-12:
-                # If absolute flag is set, interpret value as absolute Z; otherwise incremental from ZI.
-                z = zri_f if _is_true("zri_absolute") else (zi - zri_f)
-                hline(z)
-        except Exception as exc:
-            _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "build_retract_primitives", exc)
-            pass
 
     return prim
 
@@ -1197,7 +1342,7 @@ def build_retract_primitives(program: Dict[str, Any]) -> List[Dict[str, Any]]:
 def build_worklimit_primitives(program: Dict[str, Any], stock_prims: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Bearbeitungsmaß / Werkstück-Überstand (Chuck-Kollisionsgrenze) als Linie.
 
-    program['zb'] = Z-Position der Grenze (wo das Material aus dem Futter herausragt).
+    program['zb'] = Z-Position, an der die Spannbacken beginnen (F7, ZB 0 = nicht gesetzt).
 
     Die Linienlänge wird **aus der Rohteilkontur** abgeleitet, damit sie nicht mit
     Fantasie-Werten (±1000) gezeichnet wird.
@@ -1282,20 +1427,17 @@ def build_chuck_nogo_primitives(program: Dict[str, Any]) -> List[Dict[str, Any]]
     zi = _sf(program.get("zi"), 0.0) or 0.0
     zb = _sf(program.get("zb"), None)
 
-    if zb is not None:
-        # ZB (Bearbeitungsmass) markiert, wo das nutzbare Rohteil endet und das
-        # futterseitig eingespannte Material beginnt - das ist die tatsaechliche
-        # nahe Grenze der Sperrzone, nicht ein geschaetzter Abstand. Die Zone
-        # beginnt dort und reicht bis zur (weiter negativen bzw. futterseitigen)
-        # chuck_no_go_z_limit, plus einem kleinen Rand, damit sichtbar ist, dass
-        # sie sich weiter ins Futter hinein fortsetzt statt dort hart aufzuhoeren.
+    if zb is not None and abs(float(zb)) > 1e-9:
+        # F7 (Praxis-Audit 2026-10-02): ZB ist der Beginn der Spannbacken. Die
+        # Zone beginnt den Backen-Sicherheitsrand VOR ZB (dieselbe Grenze, die
+        # der Generator fuer Aussenwerkzeuge prueft; eine weiter vorn
+        # eingetragene Sperrgrenze gilt ebenfalls) und reicht ins Futter.
+        from .jaw_limit import jaw_limit
+        limit = jaw_limit(program)
+        margin_jaw = limit[1] if limit else 0.0
         margin = max(2.0, 0.05 * max(abs(za - zi), 1.0))
-        if float(z_lim) <= float(zb):
-            z0 = float(zb)
-            z1 = min(float(z_lim), float(zi)) - margin
-        else:
-            z0 = float(zb)
-            z1 = max(float(z_lim), float(zi)) + margin
+        z0 = max(float(zb) + margin_jaw, float(z_lim))
+        z1 = min(float(zb), float(z_lim), float(zi)) - margin
     else:
         # Rueckfallverhalten fuer aeltere Programme ohne ZB im Header.
         span = max(10.0, 0.20 * max(abs(za - zi), 1.0))

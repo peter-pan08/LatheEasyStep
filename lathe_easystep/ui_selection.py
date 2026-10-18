@@ -35,23 +35,43 @@ def update_operation_action_button_states(handler) -> None:
                 pass
 
 
-def handle_tab_changed(handler, *_args, **_kwargs) -> None:
-    """Keep list selection and tab-specific helpers in sync."""
-    if (
-        not handler._runtime.ui_loading
-        and not handler._dirty.warning_suppressed
-        and getattr(handler, "_startup_complete", False)
-    ):
+def release_form_binding(handler, op_type: str | None = None) -> None:
+    """Formular vom bisher bearbeiteten Step loesen (Anwenderpruefung
+    2026-09-29).
+
+    Das Formular gehoert genau dem in der Step-Liste ausgewaehlten Step
+    (`_active_form_operation_index`) oder - ohne Auswahl - keinem Step
+    (Entwurf fuer "Hinzufuegen"). Gehoert der gebundene Step nicht zu
+    `op_type`, wird er noch einmal aus seinem Formular abgeglichen und die
+    Bindung samt Listenauswahl aufgehoben. Frueher waehlte ein Reiterwechsel
+    still den ERSTEN Step des neuen Typs als Bearbeitungsziel; Eingaben fuer
+    einen neuen Step ueberschrieben ihn beim naechsten Wechsel."""
+    operations = handler.model.operations
+    active = getattr(handler, "_active_form_operation_index", -1)
+    if 0 <= active < len(operations):
+        if op_type is not None and operations[active].op_type == op_type:
+            return
         try:
-            handler._warn_if_dirty("Tabwechsel")
-        except Exception:
-            pass
-    current_type = handler._current_op_type()
-    if current_type != OpType.PROGRAM_HEADER:
-        try:
-            handler._select_operation_for_current_tab(current_type)
+            handler._sync_form_to_operation(active)
         except Exception as exc:
-            handler._log(f"[LatheEasyStep] tab-to-operation sync failed: {exc}", level="warning")
+            handler._log(f"[LatheEasyStep] sync bound operation failed: {exc}", level="warning")
+    handler._active_form_operation_index = -1
+    handler._op_row_user_selected = False
+    StepListView(handler).clear_selection()
+    try:
+        handler._update_save_step_button_state()
+        handler._update_operation_action_button_states()
+    except Exception:
+        pass
+
+
+def handle_tab_changed(handler, *_args, **_kwargs) -> None:
+    """Reiterwechsel: kein Step wird automatisch zum Bearbeitungsziel.
+    Waehrend `handle_selection_change()` den Reiter des angeklickten Steps
+    setzt (`ui_loading`), bleibt die Bindung unangetastet."""
+    current_type = handler._current_op_type()
+    if not handler._runtime.ui_loading and getattr(handler, "_startup_complete", False):
+        release_form_binding(handler, current_type)
     if current_type == OpType.PROGRAM_HEADER:
         try:
             header = handler._collect_program_header()
@@ -99,17 +119,6 @@ def on_step_double_clicked(handler, item) -> None:
 
 def handle_selection_change(handler, row: int) -> None:
     previous_row = getattr(handler, "_active_form_operation_index", -1)
-    if (
-        not handler._runtime.ui_loading
-        and previous_row != row
-        and 0 <= previous_row < len(handler.model.operations)
-        and not handler._dirty.warning_suppressed
-        and getattr(handler, "_startup_complete", False)
-    ):
-        try:
-            handler._warn_if_dirty("Stepwechsel", row=previous_row)
-        except Exception:
-            pass
     if (
         not handler._runtime.ui_loading
         and previous_row != row

@@ -120,6 +120,13 @@
    <item row="6" column="0" colspan="2">
     <layout class="QHBoxLayout" name="layoutContourButtons">
      <item>
+      <widget class="QPushButton" name="contour_new">
+       <property name="text">
+        <string>Neue Kontur</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QPushButton" name="contour_add_segment">
        <property name="text">
         <string>Segment +</string>

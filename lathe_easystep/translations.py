@@ -46,7 +46,9 @@ class TranslationStore:
                 continue
             key, value = line.split("=", 1)
             key = key.strip()
-            value = value.strip()
+            # "\n" in .lng-Werten ist als Zeilenumbruch gemeint (Meldungen
+            # zeigten es bisher woertlich, Fund 2026-09-28).
+            value = value.strip().replace("\\n", "\n")
             if not key:
                 _LOGGER.warning("[LatheEasyStep][i18n] empty key in %s:%s", path, line_no)
                 continue

@@ -17,6 +17,7 @@ from typing import Dict, List, Tuple
 from qtpy import QtCore, QtGui, QtWidgets
 
 from .model import Operation, OpType
+from .translations import TRANSLATIONS
 from .view_state import ViewState
 from .preview_scene import (
     build_front_view_draw_plan,
@@ -48,6 +49,12 @@ from .preview_geometry import (
     sample_preview_arc,
     PREVIEW_DRAW_STYLES,
     side_view_grid_layout,
+    side_screen_to_view,
+    side_grid_lines,
+    side_view_to_screen,
+    nearest_screen_point,
+    screen_to_workpiece,
+    snap_to_grid,
     side_points_to_screen,
     side_strokes_to_screen,
     STATUS_BOX_STYLE,
@@ -88,6 +95,26 @@ class LathePreviewWidget(QtWidgets.QWidget):
         self.setMinimumHeight(200)
         self._base_span = 10.0  # Default 10x10 mm viewport
         self.setCursor(QtCore.Qt.OpenHandCursor)
+        # Raster/Fang/Konturpunkt-Bearbeitung (2026-10-04): reine Bedien-
+        # einstellungen; Werkstueckkoordinaten entstehen nur aus einer
+        # Benutzeraktion (Klick/Ziehen) ueber dieselbe Abbildung wie die
+        # Geometrie (screen_to_workpiece).
+        self.grid_enabled = False
+        self.snap_enabled = False
+        self.grid_step = 1.0
+        self.edit_enabled = False
+        self.edit_points_provider = None      # () -> [(X Durchmesser, Z), ...] oder []
+        self.on_edit_add_point = None         # (x, z) -> None
+        self.on_edit_move_point = None        # (index, x, z) -> None
+        self.edit_active_check = None         # () -> bool
+        self._edit_drag_index = None
+        self._edit_drag_target = None
+        self._cursor_world = None
+        self._side_viewport = None
+        try:
+            self.setMouseTracking(True)
+        except Exception:
+            pass
 
     # ---- ViewState-Properties (LES-052) --------------------------------
     # Delegieren transparent an self._view, damit bestehende Lese-/
@@ -139,6 +166,14 @@ class LathePreviewWidget(QtWidgets.QWidget):
     @slice_z.setter
     def slice_z(self, value: float) -> None:
         self._view.slice_z = value
+
+    @property
+    def language(self) -> str:
+        return self._view.language
+
+    @language.setter
+    def language(self, value: str) -> None:
+        self._view.language = value or "de"
 
     @property
     def _view_zoom(self) -> float:
@@ -295,11 +330,12 @@ class LathePreviewWidget(QtWidgets.QWidget):
         scale = getattr(self, "_view_scale", None)
         if rect is None or min_z is None or scale in (None, 0):
             return None
-        z = float(min_z) + (px - rect.left()) / float(scale)
-        max_z = getattr(self, "_view_max_z", None)
-        if max_z is not None:
-            z = max(float(min_z), min(float(max_z), z))
-        return z
+        # Dieselbe Umkehrabbildung wie Skala/Achskreuz (side_screen_to_view),
+        # begrenzt auf den sichtbaren Bereich des Zeichenrechtecks.
+        viewport = {"min_z": float(min_z), "min_x": 0.0, "scale": float(scale)}
+        _, z = side_screen_to_view(px, rect.bottom(), viewport, left=rect.left(), bottom=rect.bottom())
+        _, z_right = side_screen_to_view(rect.right(), rect.bottom(), viewport, left=rect.left(), bottom=rect.bottom())
+        return max(float(min_z), min(z_right, z))
 
     def _set_slice_from_pos(self, pos: QtCore.QPoint):
         z = self._pixel_to_z(pos.x())
@@ -362,7 +398,10 @@ class LathePreviewWidget(QtWidgets.QWidget):
         painter.drawEllipse(QtCore.QPointF(cx, cy), pix_rad, pix_rad)
 
         painter.setPen(self._chrome_pen("slice_view_text"))
-        painter.drawText(10, self.height() - 10, f"Schnitt bei Z = {self.slice_z:.3f} mm")
+        slice_view_label = TRANSLATIONS.tr("runtime.preview.slice_view.label", self.language).format(
+            z=f"{self.slice_z:.3f}"
+        )
+        painter.drawText(10, self.height() - 10, slice_view_label)
 
     def set_front_context(self, program: Dict[str, object] | None = None, operation: Operation | None = None):
         self.front_program = dict(program or {})
@@ -515,16 +554,129 @@ class LathePreviewWidget(QtWidgets.QWidget):
             draw_ring(circle)
 
         painter.setPen(self._chrome_pen("front_info_text"))
-        painter.drawText(10, self.height() - 10, f"Vorderansicht bei Z = {self.slice_z:.3f} mm")
+        front_view_label = TRANSLATIONS.tr("runtime.preview.front_view.label", self.language).format(
+            z=f"{self.slice_z:.3f}"
+        )
+        painter.drawText(10, self.height() - 10, front_view_label)
         if active_diams:
-            painter.drawText(10, 16, "D final: " + ", ".join(f"{d:.3f}" for d in active_diams[:3]))
-        painter.drawText(10, 32, f"D max: {max_diameter:.3f}")
+            d_final_label = TRANSLATIONS.tr("runtime.preview.front_view.d_final", self.language).format(
+                values=", ".join(f"{d:.3f}" for d in active_diams[:3])
+            )
+            painter.drawText(10, 16, d_final_label)
+        d_max_label = TRANSLATIONS.tr("runtime.preview.front_view.d_max", self.language).format(
+            value=f"{max_diameter:.3f}"
+        )
+        painter.drawText(10, 32, d_max_label)
+
+    # ---- Raster / Fang / Konturpunkte (2026-10-04) ----------------------
+    def _edit_active(self) -> bool:
+        """Bearbeitung nur im Bearbeitungsmodus, in der Seitenansicht und wenn
+        der Besitzer sie zulaesst (Kontur-Reiter)."""
+        if not getattr(self, "edit_enabled", False) or getattr(self, "view_mode", "side") != "side":
+            return False
+        check = getattr(self, "edit_active_check", None)
+        try:
+            return bool(check()) if callable(check) else True
+        except Exception:
+            return False
+
+    def _edit_points(self):
+        provider = getattr(self, "edit_points_provider", None)
+        if not callable(provider):
+            return []
+        try:
+            return list(provider() or [])
+        except Exception as exc:
+            _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "_edit_points", exc)
+            return []
+
+    def _workpiece_at(self, pos) -> Tuple[float, float] | None:
+        """Mausposition -> Werkstueckkoordinate (X Durchmesser, Z) ueber die
+        gemeinsame Umkehrabbildung des zuletzt gezeichneten Viewports; mit
+        Fang auf die eingestellte Rasterweite."""
+        viewport = getattr(self, "_side_viewport", None)
+        rect = getattr(self, "_view_rect", None)
+        if viewport is None or rect is None:
+            return None
+        x_value, z_value = screen_to_workpiece(float(pos.x()), float(pos.y()), viewport, left=rect.left(),
+                                               bottom=rect.bottom(), x_is_diameter=self.x_is_diameter)
+        if getattr(self, "snap_enabled", False):
+            step = float(getattr(self, "grid_step", 0.0) or 0.0)
+            x_value, z_value = snap_to_grid(x_value, step), snap_to_grid(z_value, step)
+        return (x_value, z_value)
+
+    def _paint_side_grid(self, painter, viewport, rect) -> None:
+        try:
+            grid = side_grid_lines(viewport, left=rect.left(), top=rect.top(), right=rect.right(),
+                                   bottom=rect.bottom(), step=float(self.grid_step or 0.0),
+                                   x_is_diameter=self.x_is_diameter)
+            minor, major = self._chrome_pen("side_grid_minor"), self._chrome_pen("side_grid_major")
+            for _value, line, is_major in grid["z"] + grid["x"]:
+                painter.setPen(major if is_major else minor)
+                painter.drawLine(QtCore.QPointF(*line[0]), QtCore.QPointF(*line[1]))
+        except Exception as exc:
+            _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "_paint_side_grid", exc)
+
+    def _paint_edit_overlay(self, painter, viewport, rect) -> None:
+        try:
+            pen = self._chrome_pen("side_edit_point")
+            painter.setPen(pen)
+            painter.setBrush(QtCore.Qt.NoBrush)
+            points = self._edit_points()
+            for index, (x_value, z_value) in enumerate(points):
+                if index == getattr(self, "_edit_drag_index", None) and self._edit_drag_target is not None:
+                    x_value, z_value = self._edit_drag_target
+                px, py = side_view_to_screen(x_value, z_value, viewport, left=rect.left(), bottom=rect.bottom(),
+                                             x_is_diameter=self.x_is_diameter)
+                painter.drawRect(QtCore.QRectF(px - 4.0, py - 4.0, 8.0, 8.0))
+            cursor = getattr(self, "_cursor_world", None)
+            if cursor is not None:
+                px, py = side_view_to_screen(cursor[0], cursor[1], viewport, left=rect.left(), bottom=rect.bottom(),
+                                             x_is_diameter=self.x_is_diameter)
+                painter.setPen(self._chrome_pen("side_edit_cursor"))
+                for p1, p2 in point_cross_lines((px, py), 6.0):
+                    painter.drawLine(QtCore.QLineF(QtCore.QPointF(*p1), QtCore.QPointF(*p2)))
+                label = TRANSLATIONS.tr("runtime.preview.cursor_position", self.language).format(
+                    x=f"{cursor[0]:.3f}", z=f"{cursor[1]:.3f}")
+                # oben rechts - oben links liegt die Legende
+                width = float(painter.fontMetrics().horizontalAdvance(label))
+                painter.drawText(QtCore.QPointF(rect.right() - width - 4.0, rect.top() + 14.0), label)
+        except Exception as exc:
+            _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "_paint_edit_overlay", exc)
+
+    def _edit_press(self, event) -> bool:
+        """Linke Taste im Bearbeitungsmodus: vorhandenen Punkt greifen oder
+        neuen Punkt setzen. True = Ereignis verbraucht."""
+        if not self._edit_active():
+            return False
+        if event.button() != QtCore.Qt.LeftButton:
+            return False
+        viewport, rect = getattr(self, "_side_viewport", None), getattr(self, "_view_rect", None)
+        if viewport is None or rect is None or not rect.contains(event.pos()):
+            return False
+        points = self._edit_points()
+        index = nearest_screen_point(points, float(event.pos().x()), float(event.pos().y()), viewport,
+                                     left=rect.left(), bottom=rect.bottom(), x_is_diameter=self.x_is_diameter)
+        if index is not None:
+            self._edit_drag_index = index
+            self._edit_drag_target = tuple(points[index])
+            return True
+        target = self._workpiece_at(event.pos())
+        callback = getattr(self, "on_edit_add_point", None)
+        if target is not None and callable(callback):
+            callback(target[0], target[1])
+            self.update()
+        return True
 
     def mousePressEvent(self, event):  # type: ignore[override]
         # Click on legend to toggle
         rect = getattr(self, "_legend_click_rect", None)
         if rect and rect.contains(event.pos()):
             self.toggle_legend()
+            event.accept()
+            return
+
+        if self._edit_press(event):
             event.accept()
             return
 
@@ -548,6 +700,14 @@ class LathePreviewWidget(QtWidgets.QWidget):
 
 
     def mouseMoveEvent(self, event):  # type: ignore[override]
+        if self._edit_active():
+            self._cursor_world = self._workpiece_at(event.pos())
+            if getattr(self, "_edit_drag_index", None) is not None and self._cursor_world is not None:
+                self._edit_drag_target = self._cursor_world
+            self.update()
+            if getattr(self, "_edit_drag_index", None) is not None:
+                event.accept()
+                return
         if getattr(self, "_slice_drag", False) and getattr(self, "slice_enabled", False) and getattr(self, "view_mode", "side") == "side":
             self._set_slice_from_pos(event.pos())
             event.accept()
@@ -562,6 +722,15 @@ class LathePreviewWidget(QtWidgets.QWidget):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):  # type: ignore[override]
+        if getattr(self, "_edit_drag_index", None) is not None:
+            index, target = self._edit_drag_index, self._edit_drag_target
+            self._edit_drag_index, self._edit_drag_target = None, None
+            callback = getattr(self, "on_edit_move_point", None)
+            if target is not None and callable(callback):
+                callback(index, target[0], target[1])
+            self.update()
+            event.accept()
+            return
         if getattr(self, "_slice_drag", False):
             self._slice_drag = False
             event.accept()
@@ -710,6 +879,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
             scale = viewport["scale"]
 
             # store mapping for interactive slice
+            self._side_viewport = dict(viewport)
             self._view_rect = rect
             self._view_min_z = min_z
             self._view_max_z = max_z
@@ -735,13 +905,18 @@ class LathePreviewWidget(QtWidgets.QWidget):
                     p1, p2 = QtCore.QPointF(*line[0]), QtCore.QPointF(*line[1])
                     painter.setPen(self._chrome_pen("side_slice_line"))
                     painter.drawLine(p1, p2)
-                    label = f"Schnitt Z {zline:.3f}"
+                    label = TRANSLATIONS.tr("runtime.preview.side_view.slice_label", self.language).format(
+                        z=f"{zline:.3f}"
+                    )
                     text_pos = QtCore.QPointF(*grid["slice"]["label_pos"])
                     painter.setPen(self._chrome_pen("side_slice_label"))
                     painter.drawText(text_pos, label)
                 except Exception as exc:
                     _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "paintEvent", exc)
                     pass
+
+            if getattr(self, "grid_enabled", False):
+                self._paint_side_grid(painter, viewport, rect)
 
             # Achsen und Skala (außen: links/unten)
             painter.setPen(self._chrome_pen("side_axes"))
@@ -760,14 +935,14 @@ class LathePreviewWidget(QtWidgets.QWidget):
                 painter.setPen(tick_pen)
                 painter.drawLine(QtCore.QLineF(*(coordinate for point in tick["mark_line"] for coordinate in point)))
                 painter.setPen(font_pen)
-                painter.drawText(QtCore.QPointF(*tick["label_pos"]), f"{tick['label']:.0f}")
+                painter.drawText(QtCore.QPointF(*tick["label_pos"]), tick["text"])
 
             # X-Ticks (vertikal links/rechts)
             for tick in grid["x_ticks"]:
                 painter.setPen(tick_pen)
                 painter.drawLine(QtCore.QLineF(*(coordinate for point in tick["mark_line"] for coordinate in point)))
                 painter.setPen(font_pen)
-                painter.drawText(QtCore.QPointF(*tick["label_pos"]), f"{tick['label']:.0f}")
+                painter.drawText(QtCore.QPointF(*tick["label_pos"]), tick["text"])
 
             # Achsbeschriftungen
             painter.setPen(font_pen)
@@ -837,6 +1012,9 @@ class LathePreviewWidget(QtWidgets.QWidget):
                 )
                 painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(*point) for point in points]))
 
+            if self._edit_active():
+                self._paint_edit_overlay(painter, viewport, rect)
+
             legend_enabled = getattr(self, "show_legend", True)
             collapsed = getattr(self, "_legend_collapsed", False)
 
@@ -859,7 +1037,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
                     }
                     legend_items = [
                         (
-                            entry["label"],
+                            TRANSLATIONS.tr(entry["label_key"], self.language),
                             QtGui.QPen(
                                 QtGui.QColor(*entry["color"]),
                                 entry["width"],
@@ -883,7 +1061,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
                     painter.drawText(
                         QtCore.QRectF(*layout["header_text_rect"]),
                         QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter,
-                        "Legende"
+                        TRANSLATIONS.tr("runtime.preview.legend.header", self.language)
                     )
 
                     for (label, pen), row in zip(legend_items, layout["rows"]):
@@ -907,7 +1085,8 @@ class LathePreviewWidget(QtWidgets.QWidget):
                     painter.setBrush(QtGui.QBrush(QtGui.QColor(*STATUS_BOX_STYLE["fill_color"])))
                     painter.drawRoundedRect(QtCore.QRectF(*status_layout["box_rect"]), 6, 6)
                     painter.setPen(QtGui.QPen(QtGui.QColor(*STATUS_BOX_STYLE["text_color"]), 1))
-                    painter.drawText(QtCore.QPointF(*status_layout["header_pos"]), STATUS_BOX_STYLE["header"])
+                    status_header = TRANSLATIONS.tr(STATUS_BOX_STYLE["header_key"], self.language)
+                    painter.drawText(QtCore.QPointF(*status_layout["header_pos"]), status_header)
                     for msg, pos in zip(status_layout["messages"], status_layout["line_positions"]):
                         painter.drawText(QtCore.QPointF(*pos), f"- {msg}")
                 except Exception as exc:

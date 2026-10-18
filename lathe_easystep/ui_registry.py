@@ -99,6 +99,7 @@ UI_TEXT_KEYS = {
     "label_groove_cutting_speed": "text.label_cutting_speed",
     "label_thread_spindle_mode": "text.label_program_spindle_mode",
     "label_thread_cutting_speed": "text.label_cutting_speed",
+    "label_program_toolchange_position_mode": "text.label_program_toolchange_position_mode",
     "label_program_park_mode": "text.label_program_park_mode",
     "label_program_toolchange_coords": "text.label_program_toolchange_coords",
     "label_program_park_coords": "text.label_program_park_coords",
@@ -135,6 +136,7 @@ UI_TEXT_KEYS = {
     "label_contour_start_z": "text.label_contour_start_z",
     "label_contour_coord_mode": "text.label_contour_coord_mode",
     "label_contour_name": "text.label_contour_name",
+    "contour_new": "text.contour_new",
     "contour_add_segment": "text.contour_add_segment",
     "contour_delete_segment": "text.contour_delete_segment",
     "label_contour_edge_type": "text.label_contour_edge_type",
@@ -153,6 +155,8 @@ UI_TEXT_KEYS = {
     "label_parting_slice_strategy": "text.label_parting_slice_strategy",
     "label_parting_slice_step": "text.label_parting_slice_step",
     "label_parting_allow_undercut": "text.label_parting_allow_undercut",
+    "label_parting_plunge_feed": "text.label_parting_plunge_feed",
+    "label_parting_preclear_depth": "text.label_parting_preclear_depth",
     "parting_allow_undercut": "text.parting_allow_undercut",
     "label_parting_finish_allow_x": "text.label_parting_finish_allow_x",
     "label_parting_finish_allow_z": "text.label_parting_finish_allow_z",
@@ -175,6 +179,7 @@ UI_TEXT_KEYS = {
     "label_thread_lead_in": "text.label_thread_lead_in",
     "label_thread_lead_out": "text.label_thread_lead_out",
     "label_thread_start_z": "text.label_thread_start_z",
+    "label_thread_approach_length": "text.label_thread_approach_length",
     "label_thread_passes": "text.label_thread_passes",
     "label_thread_safe_z": "text.label_thread_safe_z",
     "label_thread_depth": "text.label_thread_depth",
@@ -199,6 +204,7 @@ UI_TEXT_KEYS = {
     "label_23": "text.label_23",
     "label_24": "text.label_24",
     "label_25": "text.label_25",
+    "label_groove_end_diameter": "text.label_groove_end_diameter",
     "label_groove_reduced_feed_start_x": "text.label_groove_reduced_feed_start_x",
     "label_groove_reduced_feed": "text.label_groove_reduced_feed",
     "label_groove_reduced_rpm": "text.label_groove_reduced_rpm",
@@ -295,6 +301,7 @@ UI_TOOLTIP_KEYS = {
     "groove_cutting_speed": "tooltip.cutting_speed",
     "thread_spindle_mode": "tooltip.program_spindle_mode",
     "thread_cutting_speed": "tooltip.cutting_speed",
+    "program_toolchange_position_mode": "tooltip.program_toolchange_position_mode",
     "program_park_mode": "tooltip.program_park_mode",
     "program_toolchange_coords": "tooltip.program_toolchange_coords",
     "program_park_coords": "tooltip.program_park_coords",
@@ -314,6 +321,7 @@ UI_TOOLTIP_KEYS = {
     "thread_major_diameter": "tooltip.thread_major_diameter",
     "thread_pitch": "tooltip.thread_pitch",
     "thread_start_z": "tooltip.thread_start_z",
+    "thread_approach_length": "tooltip.thread_approach_length",
     "thread_length": "tooltip.thread_length",
     "thread_lead_in": "tooltip.thread_lead_in",
     "thread_lead_out": "tooltip.thread_lead_out",
@@ -343,6 +351,8 @@ UI_TOOLTIP_KEYS = {
     "parting_slice_strategy": "tooltip.parting_slice_strategy",
     "parting_slice_step": "tooltip.parting_slice_step",
     "parting_allow_undercut": "tooltip.parting_allow_undercut",
+    "parting_plunge_feed": "tooltip.parting_plunge_feed",
+    "parting_preclear_depth": "tooltip.parting_preclear_depth",
     "parting_finish_allow_x": "tooltip.parting_finish_allow_x",
     "parting_finish_allow_z": "tooltip.parting_finish_allow_z",
     "parting_undercut_mode": "tooltip.parting_undercut_mode",
@@ -371,6 +381,7 @@ UI_TOOLTIP_KEYS = {
     "groove_chip_amp": "tooltip.groove_chip_amp",
     "groove_chip_n": "tooltip.groove_chip_n",
     "groove_use_tool_width": "tooltip.groove_use_tool_width",
+    "groove_end_diameter": "tooltip.groove_end_diameter",
     "groove_reduced_feed_start_x": "tooltip.groove_reduced_feed_start_x",
     "groove_reduced_feed": "tooltip.groove_reduced_feed",
     "groove_reduced_rpm": "tooltip.groove_reduced_rpm",
@@ -407,6 +418,7 @@ UI_TOOLTIP_KEYS = {
     "contour_start_z": "tooltip.contour_start_z",
     "contour_coord_mode": "tooltip.contour_coord_mode",
     "contour_name": "tooltip.contour_name",
+    "contour_new": "tooltip.contour_new",
     "contour_add_segment": "tooltip.contour_add_segment",
     "contour_delete_segment": "tooltip.contour_delete_segment",
     "contour_move_up": "tooltip.contour_move_up",
@@ -436,6 +448,15 @@ UI_TOOLTIP_KEYS = {
 }
 
 COMBO_ITEM_REGISTRY = {
+    "preview_grid_step": [
+        ["0.01", "combo.preview_grid_step.0_01"],
+        ["0.05", "combo.preview_grid_step.0_05"],
+        ["0.1", "combo.preview_grid_step.0_1"],
+        ["0.5", "combo.preview_grid_step.0_5"],
+        ["1", "combo.preview_grid_step.1"],
+        ["2", "combo.preview_grid_step.2"],
+        ["5", "combo.preview_grid_step.5"]
+    ],
     "program_shape": [
         [
             "cylinder",
@@ -600,6 +621,16 @@ COMBO_ITEM_REGISTRY = {
             "combo.program_spindle_mode.css"
         ]
     ],
+    "program_toolchange_position_mode": [
+        [
+            "les",
+            "combo.program_toolchange_position_mode.les"
+        ],
+        [
+            "linuxcnc",
+            "combo.program_toolchange_position_mode.linuxcnc"
+        ]
+    ],
     "program_park_mode": [
         [
             "toolchange",
@@ -608,6 +639,10 @@ COMBO_ITEM_REGISTRY = {
         [
             "end_position",
             "combo.program_park_mode.end_position"
+        ],
+        [
+            "program_start",
+            "combo.program_park_mode.program_start"
         ]
     ],
     "program_toolchange_coords": [

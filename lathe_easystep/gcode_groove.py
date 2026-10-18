@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import math
 from typing import Callable, Dict, List
 
 from .model import Operation
-from .gcode_utils import gcode_comment, get_param_float, get_param_int, validate_internal_x_limit
-from .gcode_safety import _motion_state, activate_pending_css, get_safe_position
+from .gcode_utils import LocalizedValueError, float_or_none, gcode_comment, get_param_float, get_param_int, validate_internal_x_limit
+from .gcode_safety import _motion_state, _spindle_state, activate_pending_css, get_safe_position
 from .numeric import finite_float, validate_finite_data
 
 
@@ -49,6 +50,7 @@ def groove_sub_definition() -> List[str]:
         "  #<camp>  = #11",
         "  #<Fsw>   = #12",
         "  #<cn>    = #13",
+        "  #<Arap>  = #14",
         "",
         "  (Offset order: 0, +stepW, -stepW, +2stepW, -2stepW, ...)",
         "  #<k> = [0]",
@@ -79,6 +81,8 @@ def groove_sub_definition() -> List[str]:
         "    o216 if [#<mode> EQ 0]",
         "      (radial: width axis Z, plunge axis X)",
         "      G0 X[#<Astart>] Z[#<C> + #<Woff>]",
+        "      (rapid through the depth already cut in this column)",
+        "      G0 X[#<Arap>]",
         "      G1 X[#<Atgt>] F[#<Fpl>]",
         "      o200 call [#<Woff>] [#<mode>] [#<C>] [#<camp>] [#<Fsw>] [#<cn>]",
         "      (retract towards start)",
@@ -87,6 +91,7 @@ def groove_sub_definition() -> List[str]:
         "    o216 else",
         "      (face: width axis X in diameter, plunge axis Z)",
         "      G0 Z[#<Astart>] X[#<C> + #<Woff>]",
+        "      G0 Z[#<Arap>]",
         "      G1 Z[#<Atgt>] F[#<Fpl>]",
         "      o200 call [#<Woff>] [#<mode>] [#<C>] [#<camp>] [#<Fsw>] [#<cn>]",
         "      G1 Z[#<Atgt> - #<sgn> * #<retr>] F[#<Fpl>]",
@@ -157,6 +162,10 @@ def groove_sub_definition() -> List[str]:
         "  o227 if [#<stepW> GT #<omax>]",
         "    #<stepW> = #<omax>",
         "  o227 endif",
+        "  (Keine Breitenreserve: nur ein Einstich in der Mitte)",
+        "  o234 if [#<stepW> LE 0.0001]",
+        "    #<stepW> = [#<wtool>]",
+        "  o234 endif",
         "",
         "  (Direction along plunge axis: from start to end)",
         "  #<sgn> = [1]",
@@ -176,7 +185,12 @@ def groove_sub_definition() -> List[str]:
         "      o230 if [#<sgn> * [#<Anext> - #<Arough>] GT 0]",
         "        #<Anext> = [#<Arough>]",
         "      o230 endif",
-        "      o210 call [#<Anext>] [#<mode>] [#<C>] [#<Astart>] [#<retr>] [#<sgn>] [#<Fpl>] [#<stepW>] [#<omin>] [#<omax>] [#<camp>] [#<Fsw>] [#<cn>]",
+        "      (Rapid to just before the previous depth - every width column is already cut to Acur)",
+        "      #<Arap> = [#<Astart>]",
+        "      o235 if [#<retr> GT 0.0001 AND #<sgn> * [#<Acur> - #<sgn> * #<retr> - #<Astart>] GT 0]",
+        "        #<Arap> = [#<Acur> - #<sgn> * #<retr>]",
+        "      o235 endif",
+        "      o210 call [#<Anext>] [#<mode>] [#<C>] [#<Astart>] [#<retr>] [#<sgn>] [#<Fpl>] [#<stepW>] [#<omin>] [#<omax>] [#<camp>] [#<Fsw>] [#<cn>] [#<Arap>]",
         "      #<Acur> = [#<Anext>]",
         "      #<rcnt> = [#<rcnt> + 1]",
         "      (Sicherheitsabbruch gegen Endlosschleife bei Nullbewegung)",
@@ -188,7 +202,11 @@ def groove_sub_definition() -> List[str]:
         "",
         "  (Finish pass optional)",
         "  o231 if [#<fin> GT 0.0001]",
-        "    o210 call [#<Aend>] [#<mode>] [#<C>] [#<Astart>] [#<retr>] [#<sgn>] [#<Fpl>] [#<stepW>] [#<omin>] [#<omax>] [#<camp>] [#<Fsw>] [#<cn>]",
+        "    #<Arap> = [#<Astart>]",
+        "    o236 if [#<retr> GT 0.0001 AND #<sgn> * [#<Acur> - #<sgn> * #<retr> - #<Astart>] GT 0]",
+        "      #<Arap> = [#<Acur> - #<sgn> * #<retr>]",
+        "    o236 endif",
+        "    o210 call [#<Aend>] [#<mode>] [#<C>] [#<Astart>] [#<retr>] [#<sgn>] [#<Fpl>] [#<stepW>] [#<omin>] [#<omax>] [#<camp>] [#<Fsw>] [#<cn>] [#<Arap>]",
         "  o231 endif",
         "",
         "  M72",
@@ -237,6 +255,11 @@ def generate_groove_gcode(
             raise ValueError(f"GROOVE: {label} darf nicht negativ sein.")
     safe_z = finite_float(p.get("safe_z", 2.0), "GROOVE safe_z")
     lage = get_param_int(p, ["lage"], 0) or 0
+    if lage == 3:
+        # LES-056: "Stirn - Gegenspindel (Z+)" stach auf der Hauptspindel von
+        # der Stirnseite nach +Z in die Luft; die Gegenspindel ist nicht
+        # umgesetzt (LES-043) - vor der Ausgabe ablehnen.
+        raise LocalizedValueError("message.groove.subspindle_face_unsupported")
 
     mode = get_param_int(p, ["mode", "groove_mode"])
     if mode not in (0, 1):
@@ -249,20 +272,45 @@ def generate_groove_gcode(
         ["wtool", "W_tool", "tool_width", "cutting_width", "groove_cutting_width"],
         None,
     )
+    if "use_tool_width" in p and not use_tool_width:
+        # "Werkzeugbreite separat angeben" aus: das dann verborgene Feld
+        # darf weder abbrechen noch die o220-Schrittbreite bestimmen
+        # (gleiche Semantik wie checks._check_tool_width_matches_operation).
+        wtool = None
     if use_tool_width and wtool is not None:
         if wtool < 0.0:
             raise ValueError("GROOVE: Werkzeugbreite darf nicht negativ sein.")
     if wtool is None:
         wtool = wnut
+        # Praxis-Audit 2026-10-02 (F8): ohne separate Werkzeugbreite gilt die
+        # Nutbreite als Plattenbreite. Ist die Plattenbreite aus der
+        # Werkzeugtabelle bekannt und weicht ab, stach eine breitere Platte
+        # beidseitig in die Nutflanken bzw. eine schmalere liess die Nut zu
+        # schmal - ablehnen statt still falsch.
+        tool_info = (settings.get("tools") or {}).get(get_tool_number(p))
+        getter = getattr(tool_info, "get", None)
+        insert_width = float_or_none(getter("insert_width_mm") if callable(getter)
+                                     else getattr(tool_info, "insert_width_mm", None))
+        if insert_width is not None and insert_width > 0.0 and abs(insert_width - wnut) > 0.05:
+            raise LocalizedValueError("message.groove.insert_width_differs", tool=get_tool_number(p),
+                                      insert_width=insert_width, width=wnut)
     wtool = finite_float(wtool, "GROOVE Werkzeugbreite")
 
+    # Abstich (Funktionsaudit 2026-09-29, Eingaben X0/Z0/X1/FR/SR/X2): Z ist die Kante des Fertigteils - die Stechbreite
+    # liegt immer auf der Futterseite, die Fertiglaenge aendert sich nicht um
+    # eine halbe Werkzeugbreite; das Ende ist ein Enddurchmesser.
+    is_parting = str(p.get("process_type") or "").strip().lower() == "parting" and lage == 0 and mode == 0
     c_val = get_param_float(p, ["C", "c", "center"], None)
     ref = get_param_int(p, ["ref"], 0) or 0
+    if is_parting:
+        ref = 2
     if c_val is None:
         if mode == 0:
             c_val = groove_center_from_ref(finite_float(p.get("z", 0.0) or 0.0, "GROOVE z"), wnut, ref)
         else:
-            c_val = groove_center_from_ref(finite_float(p.get("diameter", 0.0) or 0.0, "GROOVE diameter"), wnut, ref)
+            # Stirneinstich: Breitenachse X ist Durchmesser - Flankenbezug um
+            # die halbe RADIALE Nutbreite = wnut im Durchmesser (LES-056).
+            c_val = groove_center_from_ref(finite_float(p.get("diameter", 0.0) or 0.0, "GROOVE diameter"), 2.0 * wnut, ref)
 
     a_start = get_param_float(p, ["A_start", "Astart", "start"], None)
     if a_start is None:
@@ -272,6 +320,8 @@ def generate_groove_gcode(
             a_start = finite_float(p.get("z", 0.0) or 0.0, "GROOVE z")
 
     a_end = get_param_float(p, ["A_end", "Aend", "end"], None)
+    if a_end is None and is_parting and get_param_float(p, ["end_diameter"], None) is not None:
+        a_end = finite_float(p.get("end_diameter"), "GROOVE end_diameter")
     if a_end is None:
         depth = finite_float(p.get("depth", 0.0) or 0.0, "GROOVE depth")
         if depth < 0.0:
@@ -315,6 +365,16 @@ def generate_groove_gcode(
             raise ValueError("GROOVE aussen: Aend muss kleiner als Astart sein (OD - 2*Tiefe).")
         if lage == 1:
             validate_internal_x_limit(settings, [a_start, a_end], op_label="Inneneinstich")
+    else:
+        # LES-056 (2026-09-29, rs274-/Materialmodell-Nachweis): beim
+        # Stirneinstich ist die Breitenachse X ein Durchmesser. Werkzeug-/
+        # Nutbreite, Ueberdeckung und Spanbruch-Amplitude sind Radialmasse
+        # und muessen verdoppelt werden - sonst wurde die Ringnut mit einem
+        # schmaleren Werkzeug zu schmal (4-mm-Nut mit 2-mm-Werkzeug: 3 mm).
+        wtool *= 2.0
+        wnut *= 2.0
+        overlap *= 2.0
+        chip_amp *= 2.0
 
     # Validate the values actually passed to o220, after diameter conversion
     # and three-decimal formatting. Positive inputs can otherwise become zero.
@@ -337,13 +397,59 @@ def generate_groove_gcode(
         raise ValueError("GROOVE: Start und Ende fallen nach Ausgaberundung zusammen.")
     if wtool > wnut + 0.0001:
         raise ValueError("GROOVE: Werkzeug ist breiter als die Nut.")
+    # Sicherheitsblock 2026-10-04: der Spanbruch (o200) pendelt in jeder
+    # Breitenspalte um +/- Amplitude quer zur Zustellung. An den aeusseren
+    # Spalten liegt die Plattenkante bereits an der Nutflanke - das Pendeln
+    # schnitt die Flanken bisher um die volle Amplitude nach (Nut 2 x
+    # Amplitude zu breit, rs274). Der Zyklus bekommt deshalb die um 2 x
+    # Amplitude verkleinerte Breite; die Pendelbewegung endet an der Flanke.
+    wnut_cycle = wnut
+    if chip_amp > 0.0 and chip_n > 0:
+        wnut_cycle = float(f"{wnut - 2.0 * chip_amp:.3f}")
+        if wtool > wnut_cycle + 0.0001:
+            raise LocalizedValueError("message.groove.chip_break_exceeds_width",
+                                      amplitude=chip_amp / (2.0 if mode == 1 else 1.0),
+                                      width=wnut / (2.0 if mode == 1 else 1.0),
+                                      tool_width=wtool / (2.0 if mode == 1 else 1.0))
     step_w = wtool - overlap
     if step_w > 0.8 * wtool:
         step_w = 0.8 * wtool
     if step_w <= 0.001:
         raise ValueError("GROOVE: Ueberdeckung ist im Verhaeltnis zur Werkzeugbreite zu gross.")
 
-    start_x = a_start if mode == 0 else c_val
+    # Sicherheitsabstand SC (Programmkopf): so nah darf das Werkzeug im
+    # Eilgang an das Werkstueck. o210 faehrt jede Breitenspalte im Eilgang
+    # auf Astart und versetzt dort seitlich - bisher genau auf dem
+    # Ausgangsdurchmesser X0 (bzw. der Stirnflaeche Z0), also ohne Abstand.
+    # Jetzt beginnt der Zyklus SC vor X0/Z0; bis X0 geht es im Vorschub.
+    # SC fehlt/0: unveraendert.
+    sc = float_or_none(settings.get("sc")) or 0.0
+    if sc < 0.0:
+        raise LocalizedValueError("message.program.sc_negative")
+    plunge_sign = 1.0 if a_end > a_start else -1.0
+    a_approach = a_start - plunge_sign * (2.0 * sc if mode == 0 else sc)
+    if mode == 0 and lage == 1 and sc > 0.0:
+        validate_internal_x_limit(settings, [a_approach], op_label="Inneneinstich")
+
+    groove_lo, groove_hi = c_val - 0.5 * wnut, c_val + 0.5 * wnut
+    if mode == 0 and lage == 0:
+        # F3 (Praxis-Audit 2026-10-02): o210 faehrt jede Breitenspalte im
+        # Eilgang auf den Anfahrdurchmesser und versetzt dort seitlich. Er muss
+        # ueber die ganze Nutbreite ausserhalb des bekannten Materials liegen
+        # (Rohteil abzueglich der erfassten Strecken vorheriger Steps; nichts
+        # gilt als entfernt, was nicht aus ihnen hervorgeht).
+        from .gcode_roughing import known_material_x
+        stock = float_or_none(settings.get("xa"))
+        if stock is not None and stock > 0.0:
+            count = max(2, int(math.ceil((groove_hi - groove_lo) / 0.05)))
+            samples = [groove_lo + (groove_hi - groove_lo) * k / count for k in range(count + 1)]
+            known = [m for m in (known_material_x(settings, z, True, stock) for z in samples) if m is not None]
+            material = max(known) if known else None
+            if material is not None and float(f"{a_approach:.3f}") < float(f"{material:.3f}") - 1e-9:
+                raise LocalizedValueError("message.groove.start_in_material", z_from=groove_hi, z_to=groove_lo,
+                                          material=material, start=a_approach)
+
+    start_x = a_approach if mode == 0 else c_val
     append_tool_and_spindle(
         lines,
         get_tool_number(op.params),
@@ -367,8 +473,8 @@ def generate_groove_gcode(
             _motion_state(settings).record(start_x, c_val)
         else:
             lines.append(f"G0 X{c_val:.3f}")
-            lines.append(f"G0 Z{a_start:.3f}")
-            _motion_state(settings).record(c_val, a_start)
+            lines.append(f"G0 Z{a_approach:.3f}")
+            _motion_state(settings).record(c_val, a_approach)
     else:
         lines.append(f"G0 Z{safe_z:.3f}")
         lines.append(f"G0 X{start_x:.3f}")
@@ -384,23 +490,63 @@ def generate_groove_gcode(
             return f"[-{abs(value)}]"
         return f"[{value:d}]"
 
-    lines.append(
-        "o220 call "
-        f"{macro_arg(float(int(mode)), 0)} "
-        f"{macro_arg(wtool, 3)} "
-        f"{macro_arg(wnut, 3)} "
-        f"{macro_arg(c_val, 3)} "
-        f"{macro_arg(a_start, 3)} "
-        f"{macro_arg(a_end, 3)} "
-        f"{macro_arg(step_a, 3)} "
-        f"{macro_arg(overlap, 3)} "
-        f"{macro_arg(retr, 3)} "
-        f"{macro_arg(f_plunge, 3)} "
-        f"{macro_arg(f_sweep, 3)} "
-        f"{macro_arg(finish, 3)} "
-        f"{macro_arg(chip_amp, 3)} "
-        f"{macro_arg_int(chip_n)}"
-    )
+    def o220_call(start: float, end: float, feed_plunge: float, feed_sweep: float, fin: float) -> str:
+        return (
+            "o220 call "
+            f"{macro_arg(float(int(mode)), 0)} "
+            f"{macro_arg(wtool, 3)} "
+            f"{macro_arg(wnut_cycle, 3)} "
+            f"{macro_arg(c_val, 3)} "
+            f"{macro_arg(start, 3)} "
+            f"{macro_arg(end, 3)} "
+            f"{macro_arg(step_a, 3)} "
+            f"{macro_arg(overlap, 3)} "
+            f"{macro_arg(retr, 3)} "
+            f"{macro_arg(feed_plunge, 3)} "
+            f"{macro_arg(feed_sweep, 3)} "
+            f"{macro_arg(fin, 3)} "
+            f"{macro_arg(chip_amp, 3)} "
+            f"{macro_arg_int(chip_n)}"
+        )
+
+    reduce_x = get_param_float(p, ["reduced_feed_start_x"], None) if is_parting else None
+    if reduce_x is not None and a_end < reduce_x - 1e-6:
+        # Endphase ab X1: bis X1 mit Vorschub F und V/S, ab
+        # X1 mit reduziertem Vorschub FR und konstanter Drehzahl SR - bei CSS
+        # wird ab X1 nicht mehr mit konstanter Schnittgeschwindigkeit
+        # gearbeitet. FR bzw. SR <= 0: normaler Vorschub bzw. die Drehzahl,
+        # die bei X1 gerade anliegt.
+        reduce_x = min(reduce_x, a_start)
+        reduced_feed = get_param_float(p, ["reduced_feed"], 0.0) or 0.0
+        reduced_rpm = get_param_float(p, ["reduced_rpm"], 0.0) or 0.0
+        if reduced_feed < 0.0 or reduced_rpm < 0.0:
+            raise ValueError("GROOVE: reduzierter Vorschub und reduzierte Drehzahl duerfen nicht negativ sein.")
+        feed2 = float(f"{reduced_feed:.3f}") if reduced_feed > 0.0 else f_plunge
+        if reduce_x < a_start - 1e-6:
+            lines.append(o220_call(a_approach, reduce_x, f_plunge, f_sweep, 0.0))
+        spindle_state = _spindle_state(settings)
+        css = spindle_state.active
+        if reduced_rpm > 0.0:
+            rpm2 = reduced_rpm
+        elif css is not None:
+            max_rpm, vc = css
+            rpm2 = min(max_rpm, vc * 1000.0 / (math.pi * max(reduce_x, 1e-3)))
+        else:
+            rpm2 = get_param_float(p, ["spindle"], 0.0) or 0.0
+        rpm2 = int(round(rpm2))
+        if rpm2 < 1:
+            raise ValueError("GROOVE: Drehzahl fuer die Abstich-Endphase fehlt.")
+        spindle_state.suspend()
+        lines.append(f"({gcode_comment('gcode.comment.parting_reduced', settings.get('lang'), x=f'{reduce_x:.3f}')})")
+        lines.append(f"G97 S{rpm2}")
+        # Wiedereintritt eine Zustellung vor X1: jede Breitenspalte ist bis X1
+        # ausgeraeumt (o210), der Eilgang dorthin bleibt in der Nut.
+        start2 = min(a_start, reduce_x + step_a) if reduce_x < a_start - 1e-6 else a_approach
+        lines.append(o220_call(start2, a_end, feed2, feed2, finish))
+        if start2 < a_approach - 1e-6:
+            lines.append(f"G0 X{a_approach:.3f}")
+    else:
+        lines.append(o220_call(a_approach, a_end, f_plunge, f_sweep, finish))
     # LES-022 (dritte Etappe): der o220-Zyklus stuft die Nutbreite in einer
     # datenabhaengigen Reihenfolge (0, +stepW, -stepW, +2*stepW, ...) bis zum
     # Ueberschreiten von omin/omax - die real erreichte Endposition auf der
@@ -413,4 +559,9 @@ def generate_groove_gcode(
     # unbekannt markiert, statt eine falsche Position anzunehmen.
     if settings is not None:
         _motion_state(settings).clear()
+        if mode == 0 and lage == 0:
+            # Materialstand fuer spaetere Steps: die Nut ist bis Aend geraeumt.
+            settings.setdefault("_roughed_material", {}).setdefault(("", True, "groove"), []).append(
+                {"base": [], "cuts": [((a_end, groove_hi), (a_end, groove_lo))], "allow": (0.0, 0.0),
+                 "finished": True, "groove": True})
     return lines

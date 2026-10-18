@@ -912,14 +912,48 @@
      </item>
     </layout>
    </item>
-   <item row="34" column="0">
+   <item row="34" column="2">
+    <widget class="QLabel" name="tool_table_status">
+     <property name="visible">
+      <bool>false</bool>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item row="35" column="0">
+    <widget class="QLabel" name="label_tool_preview_x_direction">
+     <property name="text">
+      <string>Werkzeugvorschau X-Richtung</string>
+     </property>
+    </widget>
+   </item>
+   <item row="35" column="1">
+    <widget class="QComboBox" name="tool_preview_x_direction">
+     <property name="toolTip">
+      <string>X-Richtung der Werkzeugvorschau (nur Anzeige, keine Maschinenkoordinaten)</string>
+     </property>
+     <item>
+      <property name="text">
+       <string>X+ nach oben</string>
+      </property>
+     </item>
+     <item>
+      <property name="text">
+       <string>X+ nach unten</string>
+      </property>
+     </item>
+    </widget>
+   </item>
+   <item row="36" column="0">
     <widget class="QLabel" name="label_prog_machine_profile">
      <property name="text">
       <string>Maschinenprofil</string>
      </property>
     </widget>
    </item>
-   <item row="34" column="1">
+   <item row="36" column="1">
     <widget class="QComboBox" name="program_machine_profile">
      <item>
       <property name="text">

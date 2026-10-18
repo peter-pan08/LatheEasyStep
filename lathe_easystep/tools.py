@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List
@@ -41,9 +42,8 @@ class Tool:
     # z. B. X/Y/Z/A/B/C/U/V/W/I/J/R aus dem Standard-LinuxCNC-Tooltable-
     # Layout). Vorher stillschweigend verworfen - jetzt erhalten, reine
     # Datenerhaltung. Kein Zurueckschreiben in die Tool-Tabelle: das Panel
-    # darf LinuxCNC-Konfigurationsdateien dauerhaft nur lesen (siehe
-    # CLAUDE.md, nutzerbestaetigt 2026-09-17). Rein additiv: wird aktuell
-    # von keiner Fachlogik gelesen.
+    # darf LinuxCNC-Konfigurationsdateien dauerhaft nur lesen. Rein additiv:
+    # wird aktuell von keiner Fachlogik gelesen.
     unknown_fields: Dict[str, str] = field(default_factory=dict)
 
     @property
@@ -53,6 +53,26 @@ class Tool:
     @property
     def orientation(self) -> int | None:
         return self.q
+
+    def _angle_field(self, key: str) -> float | None:
+        raw = self.unknown_fields.get(key)
+        if raw in (None, ""):
+            return None
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) else None
+
+    @property
+    def front_angle(self) -> float | None:
+        """LinuxCNC-Tooltable Spalte I ("front angle (lathe)"), Grad."""
+        return self._angle_field("I")
+
+    @property
+    def back_angle(self) -> float | None:
+        """LinuxCNC-Tooltable Spalte J ("back angle (lathe)"), Grad."""
+        return self._angle_field("J")
 
     @property
     def insert_width_mm(self) -> float | None:
@@ -101,8 +121,8 @@ def extract_iso_from_comment(comment: str) -> tuple[str | None, str | None, floa
 def extract_insert_width_from_comment(comment: str) -> float | None:
     """LES-032: der Standard-LinuxCNC-Tooltable-Aufbau (T P X Y Z A B C U V W
     D I J Q) hat keine eigene Spalte fuer die Stech-/Abstechbreite eines
-    Einstichwerkzeugs - D ist bereits fuer Radius (Dreh-/Gewindewerkzeuge)
-    bzw. Durchmesser (Bohrer) belegt, I/J sind in der real genutzten Tabelle
+    Einstichwerkzeugs - D ist der Werkzeug- bzw. Schneidendurchmesser, I/J
+    sind in der real genutzten Tabelle
     (`Drehbank/tool.tbl`) durchgehend 0 und ungenutzt. Die tatsaechlich
     vorhandene Quelle ist der ISO-Einstich-Einsatzcode im Kommentar (z. B.
     "MGMN200" -> 2,00 mm Schneidenbreite, Ziffern 4-6 der Bezeichnung nach
@@ -216,14 +236,17 @@ def parse_tool_table(
                 except Exception:
                     orientation = None
 
-            iso_code, iso_size, radius = extract_iso_from_comment(comment)
+            iso_code, iso_size, _iso_radius = extract_iso_from_comment(comment)
             if not iso_code:
                 missing_iso.append(toolno)
-            radius_value = float(radius or 0.0)
-            radius_source = "ISO" if radius_value > 0 else None
-            if radius_value <= 0 and diameter > 0 and diameter <= 5.0:
-                radius_value = diameter
-                radius_source = "D"
+            # LinuxCNC-Tooltable (Doku V2.10, "Tool Table Format"): D ist der
+            # Werkzeugdurchmesser, bei Drehwerkzeugen der Schneidendurchmesser
+            # (tool nose diameter) - der Schneidenradius ist immer D/2.
+            # Funktionsaudit 2026-09-29: vorher las LES D <= 5 als Radius und
+            # nahm ersatzweise den Radius aus der ISO-Bezeichnung im Kommentar
+            # (LES-Sonderkonvention) - beides entfaellt.
+            radius_value = diameter / 2.0 if diameter > 0 else 0.0
+            radius_source = "D" if radius_value > 0 else None
             kind = tool_kind_from_orientation(orientation)
             unknown_fields = {
                 key: value for key, value in token_map.items() if key not in ("T", "P", "D", "Q")

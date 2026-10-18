@@ -2,15 +2,167 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List, Tuple
 
-from .gcode_utils import gcode_comment, resolve_enum_index
+from .gcode_utils import LocalizedValueError, float_or_none, gcode_comment, resolve_enum_index
 from .model import Operation
 from .face_geometry import face_primitives
 from .gcode_roughing import contour_sub_from_primitives
 from .gcode_safety import _motion_state, activate_pending_css
+from .contour_features import primitive_to_points
+from .tool_geometry import edge_into_generated_surface
+from .tool_geometry_gate import gate_unverified
 from .numeric import finite_float, validate_finite_data
+from .nc_arc import primitive_arc_problem
 
 FACE_MODE_INDEX = {"rough": 0, "finish": 1, "rough_finish": 2}
 FACE_EDGE_TYPE_INDEX = {"none": 0, "chamfer": 1, "radius": 2}
+
+
+def _reject_face_nose_outside_cutting_side(settings, tool_num: int, end_x: float, end_z: float) -> None:
+    """Planen faehrt ohne Radiuskorrektur (G72/G70 auf die Planflaeche), der
+    Steuerpunkt liegt auf der Flaeche. Sicherheitsblock 2026-10-04: reicht
+    der Schneidenkreis in -Z ueber den Steuerpunkt hinaus, schneidet er die
+    fertige Stirn um diesen Ueberstand an (Lage 6 r 0,4: 0,4 mm, bei Schruppen +
+    Schlichten auch im Eilgang). Endet das Planen ueber stehendem Material
+    (Zapfen unter end_x, kein Rohr bzw. keine Bohrung so gross), darf er auch
+    in -X nicht ueberstehen. Ueberstand aus Radius und Mittelpunktlage;
+    unbekannte Lage oder Radius 0: wie bisher."""
+    from .gcode_roughing import known_material_x
+    from .jaw_limit import nose_center_offset, tool_nose
+    radius, orientation = tool_nose(settings or {}, tool_num)
+    if radius <= 1e-9 or orientation not in range(1, 9):
+        return
+    d_r, d_z = nose_center_offset(radius, orientation)
+    over_z = radius - d_z
+    over_x = radius - d_r
+    stub = False
+    if end_x > 1e-6 and over_x > 1e-9:
+        xi = float_or_none((settings or {}).get("xi")) or 0.0
+        bore = known_material_x(settings, end_z + 0.05, False, xi)
+        stub = bore is None or bore < end_x - 1e-6
+    if over_z > 1e-9 or stub:
+        raise LocalizedValueError("message.face.nose_outside_cutting_side", tool=tool_num, orientation=orientation,
+                                  radius=radius, over_z=over_z, over_x=over_x if stub else 0.0)
+
+
+def _reject_face_start_inside_material(settings, tool_num: int, start_x: float, start_z: float,
+                                       end_z: float) -> None:
+    """Planen mit Start-X innerhalb des Materials (2026-10-05, rs274): G72
+    stellt jedes Band im Eilgang axial auf X = start_x zu (Band darunter noch
+    ungeschnitten), G70 faehrt im Eilgang von der Startebene auf die
+    Planebene und LES danach radial auf XRA - beides ohne Radiuskorrektur.
+    Steht im Z-Bereich des Steps Material ueber start_x (Rohteil oder eine
+    noch nicht abgedrehte Stufe, obere Schranke `_known_external_surface_max`),
+    liegen diese Eilgaenge im Material bzw. im stehenden Ring; ein
+    bewegungsbasierter Weg muesste dort ebenso axial eintauchen, mit dem
+    Halter ueber dem Ring. Mit bekanntem Schneidenradius und bekannter Lage
+    zaehlt zusaetzlich der Ueberstand des Schneidenkreises in -X ueber den
+    Steuerpunkt. Ohne Radius/Lage nur der Steuerpunkt."""
+    from .gcode_roughing import _known_external_surface_max
+    from .jaw_limit import nose_center_offset, tool_nose
+    stock = float_or_none((settings or {}).get("xa"))
+    if stock is None or stock <= 0.0:
+        return
+    material = _known_external_surface_max(settings, (end_z, start_z), stock)
+    if material is None:
+        return
+    radius, orientation = tool_nose(settings or {}, tool_num)
+    overhang = 0.0
+    if radius > 1e-9 and orientation in range(1, 10):
+        d_r, _ = nose_center_offset(radius, orientation)
+        overhang = max(0.0, 2.0 * (radius - d_r))          # Durchmesser
+    if material > start_x - overhang + 1e-6:
+        raise LocalizedValueError("message.face.start_inside_material", start_x=start_x, material=material,
+                                  z_from=start_z, z_to=end_z, overhang=overhang, tool=tool_num)
+
+
+def _reject_face_edge_below_face(settings, tool_num: int) -> None:
+    """Planen erzeugt eine Planflaeche (Werkstueck auf der -Z-Seite). Reicht
+    eine Schneidkante hinter die Spitze (-Z) oder liegt der Plattenkoerper in
+    Schnittrichtung (-X), schneidet die Platte unter die Planebene bzw. faehrt
+    mit dem Koerper voraus - bei jeder Kantenlaenge (2026-10-09, Gegenfall Q8
+    I240/J300: Kante schon in der Zustellung des Planzyklus im Rohteil). Kein
+    sicherer Werkzeugweg: Ablehnung (`tool_geometry.edge_into_generated_surface`)."""
+    info = ((settings or {}).get("tools") or {}).get(tool_num)
+    if info is None:
+        return
+    found = edge_into_generated_surface(info, True, facing=True)
+    if found is None:
+        return
+    if found.get("known"):
+        raise LocalizedValueError("message.face.tool_cuts_into_body", tool=tool_num,
+                                  front=found["front"], back=found["back"])
+    # Klasse B: ohne gueltige I/J ist nur der Q-Sektor bekannt - ob der Plattenkoerper in
+    # Schnittrichtung liegt, laesst sich nicht pruefen. Ohne Freigabe Ablehnung wie bisher.
+    gate_unverified(settings, "message.face.tool_may_cut_into_body", tool=tool_num, q=int(found["q"]),
+                    skipped=("face_edge_into_surface",), tool_info=info)
+
+
+def _face_cycle_audit_lines(start_x: float, start_z: float, profile, allow: float, increment: float,
+                            retract: float, rough: bool, finish: bool) -> dict:
+    """Bewegungen von G72/G70 als G0/G1 - nur fuer die Freiraumpruefung
+    (`gcode_safety.external_step_audit`), nicht ausgegeben. Muster per rs274
+    (LinuxCNC 2.10.0~pre2) belegt: je Band Eilgang axial auf Start-X zur
+    Bandtiefe, Vorschub nach innen bis zum um D versetzten Profil (ueber dem
+    Profil bis zu dessen Ende), Eilgang 45 Grad um R ab, radial auf
+    Start-X - 2R, 45 Grad zurueck auf den Bandanfang; danach Profilgang auf D
+    und Vorschub am Profilende bis Start-Z. G70: Eilgang auf den Startpunkt, auf
+    den Profilanfang, Profil im Vorschub. Konservativ: Bandvorschuebe enden am
+    mit Spitzecken versetzten Profil (eher weniger Abtrag), die Rueckwege
+    beginnen zusaetzlich am unversetzten Profil (eher mehr Eilgangposen)."""
+    from .gcode_roughing import _cycle_envelope
+    raw = primitive_to_points(profile) or []
+    if len(raw) < 2:
+        return {}
+    front_to_back = list(reversed(raw)) if raw[0][1] <= raw[-1][1] else list(raw)
+    env = _cycle_envelope(front_to_back, allow, True)            # vorn (Profilende) -> hinten (Profilanfang)
+
+    def x_at(path, z, beyond):
+        hits = [a[0] + (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1])
+                for a, b in zip(path, path[1:]) if abs(b[1] - a[1]) > 1e-12
+                and min(a[1], b[1]) - 1e-9 <= z <= max(a[1], b[1]) + 1e-9]
+        flat = [max(a[0], b[0]) for a, b in zip(path, path[1:]) if abs(b[1] - a[1]) <= 1e-12 and abs(a[1] - z) <= 1e-9]
+        values = hits + flat
+        if values:
+            return max(values)
+        # ueber dem Profil: bis zum Profilende, rs274 dort um 2 x D weiter aussen
+        return path[0][0] + beyond if z > max(p[1] for p in path) else None
+
+    out = {}
+    if rough:
+        lines = []
+        z_floor = min(z for _, z in env)
+        back = env[-1]
+
+        def x_start(z):
+            # Bandanfang auf der Geraden Startpunkt -> versetzter Profilanfang
+            if abs(start_z - back[1]) <= 1e-12:
+                return start_x
+            return start_x + (back[0] - start_x) * (start_z - z) / (start_z - back[1])
+
+        k, z = 0, start_z
+        while z > z_floor + 1e-9:
+            x_hi, x_lo = x_at(env, z, 2.0 * allow), x_at(front_to_back, z, 0.0)
+            if x_hi is None:
+                break
+            x_lo = x_hi if x_lo is None else min(x_lo, x_hi)
+            xs = x_start(z)
+            lift_z = z + retract
+            lines += [f"G0 X{xs:.4f} Z{z:.4f}", f"G1 X{x_hi:.4f} Z{z:.4f}",
+                      f"G0 X{x_hi + 2 * retract:.4f} Z{lift_z:.4f}"]
+            if x_lo < x_hi - 1e-9:
+                lines += [f"G0 X{x_lo + 2 * retract:.4f} Z{lift_z:.4f}"]
+            lines += [f"G0 X{xs - 2 * retract:.4f} Z{lift_z:.4f}", f"G0 X{xs:.4f} Z{z:.4f}"]
+            k += 1
+            z = start_z - k * increment
+        lines += [f"G0 X{back[0]:.4f} Z{back[1]:.4f}"]
+        lines += [f"G1 X{x:.4f} Z{zz:.4f}" for x, zz in reversed(env)]
+        lines += [f"G1 X{env[0][0] + 2.0 * allow:.4f} Z{env[0][1]:.4f}", f"G1 X{env[0][0] + 2.0 * allow:.4f} Z{start_z:.4f}"]
+        out["G72"] = lines
+    if finish:
+        lines = [f"G0 X{start_x:.4f} Z{start_z:.4f}", f"G0 X{raw[0][0]:.4f} Z{raw[0][1]:.4f}"]
+        lines += [f"G1 X{x:.4f} Z{zz:.4f}" for x, zz in raw[1:]]
+        out["G70"] = lines
+    return out
 
 
 def generate_face_gcode(
@@ -101,6 +253,9 @@ def generate_face_gcode(
             "fuer diesen Step deaktivieren."
         )
 
+    _reject_face_nose_outside_cutting_side(settings, tool_num, end_x, end_z)
+    _reject_face_start_inside_material(settings, tool_num, max(start_x, end_x), start_z, end_z)
+    _reject_face_edge_below_face(settings, tool_num)
     append_tool_and_spindle(
         lines, tool_num, spindle, settings,
         spindle_mode=p.get("spindle_mode"), spindle_max_rpm=p.get("spindle_max_rpm"),
@@ -111,6 +266,13 @@ def generate_face_gcode(
     lines.append(f"F{feed:.3f}")
 
     profile = face_primitives(start_x, end_x, end_z, edge_type, edge_size)
+    if any(pr["type"] == "arc" and primitive_arc_problem(pr["p1"], pr["p2"], pr["c"], pr["ccw"]) for pr in profile):
+        # Kantenradius im Bereich der NC-Aufloesung (2026-10-17, z. B. R0,001): als Bogen "Zero-radius arc". Die
+        # Planradius-Kante ist immer die aeussere, konvexe Werkstueckecke - scharf bleibt nur Restmaterial stehen.
+        profile = face_primitives(start_x, end_x, end_z, 0, 0.0)
+        lines.append("(WARN: " + gcode_comment("gcode.comment.face_edge_radius_sharp", settings.get("lang"),
+                                               requested=f"{edge_size:.4f}",
+                                               residual=f"{edge_size * (2.0 ** 0.5 - 1.0):.4f}") + ")")
 
     allocator = settings.get("sub_allocator")
     if allocator:
@@ -122,13 +284,20 @@ def generate_face_gcode(
     lines.append(f"({gcode_comment('gcode.comment.approach_before_cycle', settings.get('lang'))})")
     emit_approach(lines, start_x, start_z, settings)
     activate_pending_css(lines, settings)
+    expansion = _face_cycle_audit_lines(start_x, start_z, profile, finish_allow_z, depth_per_pass, retract,
+                                        mode in (0, 2), mode in (1, 2))
+    audit = settings.setdefault("_cycle_audit_expansion", {})
     if mode in (0, 2):
-        lines.append(
-            f"G72 Q{sub_num} X{start_x:.3f} Z{start_z:.3f} D{finish_allow_z:.3f} "
-            f"I{depth_per_pass:.3f} R{retract:.3f}"
-        )
+        line = (f"G72 Q{sub_num} X{start_x:.3f} Z{start_z:.3f} D{finish_allow_z:.3f} "
+                f"I{depth_per_pass:.3f} R{retract:.3f}")
+        lines.append(line)
+        if "G72" in expansion:
+            audit[line] = expansion["G72"]
     if mode in (1, 2):
-        lines.append(f"G70 Q{sub_num} X{start_x:.3f} Z{start_z:.3f}")
+        line = f"G70 Q{sub_num} X{start_x:.3f} Z{start_z:.3f}"
+        lines.append(line)
+        if "G70" in expansion:
+            audit[line] = expansion["G70"]
 
     # LES-022 (dritte Etappe): G70 endet nachweislich (rs274-Verifikation,
     # siehe gcode_roughing.py) immer exakt am letzten Punkt der referenzierten

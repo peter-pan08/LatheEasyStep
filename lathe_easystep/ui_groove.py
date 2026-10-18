@@ -3,6 +3,7 @@ from __future__ import annotations
 from qtpy import QtCore, QtGui
 
 from .translations import TRANSLATIONS
+from .ui_helpers import current_language
 
 
 def setup_groove_tab_ui(handler) -> None:
@@ -19,6 +20,12 @@ def setup_groove_tab_ui(handler) -> None:
         return
     if not all([handler.groove_ref, handler.groove_ref_img, handler.groove_use_tool_width, handler.groove_cutting_width]):
         return
+    if getattr(handler, "_groove_tab_signals_connected", False):
+        # Erneuter Aufruf (z. B. nach "Vorlage laden"): nur aktualisieren,
+        # Signale nicht mehrfach verbinden.
+        handler._update_groove_tab_ui()
+        return
+    handler._groove_tab_signals_connected = True
     try:
         if handler.groove_process_type is not None:
             handler.groove_process_type.currentIndexChanged.connect(handler._update_groove_tab_ui)
@@ -60,11 +67,26 @@ def update_groove_tab_ui(handler) -> None:
         if lbl:
             lbl.setVisible(use_tw)
         idx = int(handler.groove_lage.currentIndex()) if handler.groove_lage is not None else 0
+        lang = handler._current_language_code() if hasattr(handler, "_current_language_code") else "de"
         lbl_z = handler._get_widget_by_name("label_23")
         if lbl_z:
-            lang = handler._current_language_code() if hasattr(handler, "_current_language_code") else "de"
             text_key = "runtime.groove.label_z0" if not is_parting else "runtime.groove.label_parting_z0"
             lbl_z.setText(TRANSLATIONS.tr(text_key, lang))
+        lbl_x = handler._get_widget_by_name("label_20")
+        if lbl_x:
+            lbl_x.setText(TRANSLATIONS.tr("runtime.groove.label_parting_x0" if is_parting else "text.label_20", lang))
+        # Abstich (Funktionsaudit 2026-09-29): Ende als
+        # Enddurchmesser statt Tiefe; Z ist die Fertigteilkante (Stechbreite
+        # auf der Futterseite), deshalb kein waehlbarer Bezugspunkt.
+        for name, visible in (
+            ("label_22", not is_parting), ("groove_depth", not is_parting),
+            ("label_groove_end_diameter", is_parting), ("groove_end_diameter", is_parting),
+            ("label_groove_ref", not is_parting), ("groove_ref", not is_parting),
+            ("label_groove_ref_img", not is_parting), ("groove_ref_img", not is_parting),
+        ):
+            widget = handler._get_widget_by_name(name)
+            if widget is not None and getattr(widget, "objectName", lambda: "")() == name:
+                widget.setVisible(visible)
         for label_name, widget_name in (
             ("label_groove_reduced_feed_start_x", "groove_reduced_feed_start_x"),
             ("label_groove_reduced_feed", "groove_reduced_feed"),
@@ -111,7 +133,7 @@ def render_groove_diagrams(handler) -> None:
                     p.drawRect(95, 25, 18, 18)
             else:
                 p.drawLine(80, 15, 80, 55)
-                p.drawText(84, 22, "Stirn")
+                p.drawText(84, 22, TRANSLATIONS.tr("runtime.groove.label_face", current_language(handler)))
                 p.drawRect(80, 30, 20, 12)
                 if idx == 2:
                     p.drawLine(130, 20, 95, 20)

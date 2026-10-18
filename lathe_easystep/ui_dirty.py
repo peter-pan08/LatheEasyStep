@@ -5,8 +5,8 @@ from qtpy import QtWidgets
 from .dirty_state import DirtyState
 from .model import OpType
 from .translations import TRANSLATIONS
-from .ui_helpers import current_language as _lang, tab_label
-from .ui_step_list_view import StepListView
+from .ui_helpers import current_language as _lang
+from .ui_persistence import handle_save_changes
 
 
 def init_dirty_state(handler) -> None:
@@ -17,6 +17,7 @@ def init_dirty_state(handler) -> None:
 
 def mark_dirty(handler, *, operation_index: int | None = None, program: bool = False) -> None:
     handler._dirty.mark(operation_index=operation_index, program=program)
+    handler._status_notice = ""
     try:
         handler._log(f"[LatheEasyStep][debug] mark_dirty: program={program} operation_index={operation_index}", level="debug")
     except Exception:
@@ -26,6 +27,7 @@ def mark_dirty(handler, *, operation_index: int | None = None, program: bool = F
 
 def mark_program_structure_dirty(handler, *, operation_indices: set[int] | None = None) -> None:
     handler._dirty.mark_program_structure(operation_indices)
+    handler._status_notice = ""
     try:
         handler._log(f"[LatheEasyStep][debug] mark_program_structure_dirty: operation_indices={operation_indices}", level="debug")
     except Exception:
@@ -98,40 +100,35 @@ def mark_all_operations_dirty(handler) -> None:
     handler._update_dirty_status()
 
 
-def current_operation_is_dirty(handler, row: int | None = None) -> bool:
-    if row is None:
-        try:
-            row = int(StepListView(handler).selected_row())
-        except Exception:
-            row = -1
-    if row < 0:
-        return bool(handler._dirty.program_dirty)
-    try:
-        op = handler.model.operations[row]
-    except Exception:
-        return False
-    if getattr(op, "op_type", None) == OpType.PROGRAM_HEADER:
-        return bool(handler._dirty.program_dirty)
-    return row in handler._dirty.operation_indices
-
-
 def has_unsaved_changes(handler) -> bool:
     return handler._dirty.has_unsaved_changes()
 
 
+def set_status_notice(handler, text: str) -> None:
+    """Erfolgsmeldung in der Statuszeile statt eines modalen Dialogs
+    (Vorlagen-Block 2026-09-29). Die naechste Aenderung loescht sie."""
+    handler._status_notice = str(text or "")
+    try:
+        handler._update_dirty_status()
+    except Exception:
+        pass
+
+
 def dirty_status_text(handler) -> str:
+    """Seit 2026-09-29: ungespeichert ist immer das PROGRAMM (die .lse
+    enthaelt jeden Step vollstaendig); geaenderte Steps werden nur als
+    Anzahl genannt - ein Step braucht keine eigene .step.json."""
     lang = _lang(handler)
     dirty_ops = len(handler._dirty.operation_indices)
     if not has_unsaved_changes(handler):
-        return TRANSLATIONS.tr("text.label_dirty_status", lang)
-    parts = []
-    if handler._dirty.program_dirty:
-        parts.append(TRANSLATIONS.tr("dirty.program", lang))
-    if dirty_ops:
-        unit_key = "dirty.steps_plural" if dirty_ops != 1 else "dirty.steps_singular"
-        parts.append(f"{dirty_ops} {TRANSLATIONS.tr(unit_key, lang)}")
-    prefix = TRANSLATIONS.tr("dirty.unsaved_prefix", lang)
-    return prefix + ", ".join(parts)
+        text = TRANSLATIONS.tr("text.label_dirty_status", lang)
+    else:
+        text = TRANSLATIONS.tr("dirty.unsaved_prefix", lang) + TRANSLATIONS.tr("dirty.program", lang)
+        if dirty_ops:
+            unit_key = "dirty.steps_plural" if dirty_ops != 1 else "dirty.steps_singular"
+            text += f" ({dirty_ops} {TRANSLATIONS.tr(unit_key, lang)})"
+    notice = str(getattr(handler, "_status_notice", "") or "")
+    return f"{text} - {notice}" if notice else text
 
 
 def update_dirty_status(handler) -> None:
@@ -169,25 +166,78 @@ def update_dirty_status(handler) -> None:
             pass
 
 
-def warn_if_dirty(handler, context: str, *, row: int | None = None) -> None:
-    if handler._dirty.warning_suppressed:
-        return
-    if not current_operation_is_dirty(handler, row=row):
-        return
+def confirm_discard_or_save_on_exit(handler) -> bool:
+    """Speichern/Verwerfen/Abbrechen-Abfrage fuer den Beendigungspfad.
+
+    Rueckgabe True bedeutet: das Fenster darf tatsaechlich schliessen.
+    Nutzt ausschliesslich den bestehenden Speicherpfad (handle_save_changes()) -
+    keine eigene parallele Speicherlogik.
+    """
+    if not has_unsaved_changes(handler):
+        return True
     lang = _lang(handler)
-    title = TRANSLATIONS.tr("dialog.unsaved_changes.title", lang)
-    if row is not None and row >= 0:
-        try:
-            op_type = handler.model.operations[row].op_type
-        except Exception:
-            op_type = None
-    else:
-        op_type = handler._current_op_type() if hasattr(handler, "_current_op_type") else None
-    tab = tab_label(handler, op_type)
-    template = TRANSLATIONS.tr("dialog.unsaved_changes.body", lang)
-    text = template.format(tab=tab, context=context)
     parent = getattr(handler, "root_widget", None) or handler._find_root_widget()
+    box = QtWidgets.QMessageBox(parent)
+    box.setIcon(QtWidgets.QMessageBox.Warning)
+    box.setWindowTitle(TRANSLATIONS.tr("dialog.unsaved_changes_on_exit.title", lang))
+    box.setText(TRANSLATIONS.tr("dialog.unsaved_changes_on_exit.body", lang))
+    save_button = box.addButton(
+        TRANSLATIONS.tr("dialog.unsaved_changes_on_exit.save", lang), QtWidgets.QMessageBox.AcceptRole
+    )
+    discard_button = box.addButton(
+        TRANSLATIONS.tr("dialog.unsaved_changes_on_exit.discard", lang), QtWidgets.QMessageBox.DestructiveRole
+    )
+    box.addButton(
+        TRANSLATIONS.tr("dialog.unsaved_changes_on_exit.cancel", lang), QtWidgets.QMessageBox.RejectRole
+    )
+    box.setDefaultButton(save_button)
+    box.exec()
+    clicked = box.clickedButton()
+    if clicked is save_button:
+        handle_save_changes(handler)
+        return not has_unsaved_changes(handler)
+    if clicked is discard_button:
+        return True
+    # Abbrechen oder Dialog anderweitig geschlossen (z. B. Fenster-X):
+    # sicherer Default ist "nicht schliessen".
+    return False
+
+
+def handle_window_close_event(handler, event) -> None:
+    """QtVCP-Fenster-`closeEvent`-Ersatz, gebunden via `class_patch__()`.
+
+    `closing_cleanup__()` laeuft laut QtVCP-Quelltext (`/usr/bin/qtvcp`)
+    erst NACH `QApplication.exec()`, kann das Schliessen also nicht mehr
+    verhindern. Nur ein echter `closeEvent` auf dem QMainWindow selbst kann
+    das (`event.ignore()`); QtVCP patcht dafuer keinen eigenen Handler,
+    daher ersetzt `class_patch__()` `self.w.closeEvent` durch diese
+    Funktion.
+
+    Fail-safe bei ungeklaertem Zustand: eine unerwartete Ausnahme waehrend
+    der Dirty-Pruefung/des Dialogs fuehrt zu `event.ignore()` (Fenster
+    bleibt offen), NICHT zum Schliessen trotz moeglicherweise noch
+    ungespeicherter Aenderungen - Datenverlust ist der schlechtere Fehler
+    als ein Fenster, das sich einmal nicht schliesst. `_runtime.
+    closing_window` (`RuntimeState`) verhindert dabei zusaetzlich, dass ein
+    reentranter Aufruf (z. B. ein zweites Close-Signal, waehrend der
+    Speichern-/Verwerfen-/Abbrechen-Dialog noch offen ist) einen weiteren
+    Dialog stapelt - der reentrante Aufruf ignoriert das Event sofort ohne
+    erneute Pruefung.
+    """
+    runtime = getattr(handler, "_runtime", None)
+    if runtime is not None and getattr(runtime, "closing_window", False):
+        event.ignore()
+        return
+    if runtime is not None:
+        runtime.closing_window = True
     try:
-        QtWidgets.QMessageBox.warning(parent, title, text)
-    except Exception:
-        pass
+        if confirm_discard_or_save_on_exit(handler):
+            event.accept()
+        else:
+            event.ignore()
+    except Exception as exc:
+        handler._log(f"[LatheEasyStep] closeEvent dirty-check failed, keeping window open: {exc}", level="warning")
+        event.ignore()
+    finally:
+        if runtime is not None:
+            runtime.closing_window = False

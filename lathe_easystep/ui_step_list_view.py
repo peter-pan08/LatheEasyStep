@@ -73,3 +73,20 @@ class StepListView:
     def has_focus(self) -> bool:
         widget = self._widget
         return widget is not None and bool(widget.hasFocus())
+
+    def clear_selection(self) -> None:
+        """Keine Zeile ausgewaehlt = Formular ist Entwurf fuer einen neuen
+        Step (ohne `currentRowChanged`, also ohne Stepwechsel-Logik)."""
+        widget = self._widget
+        if widget is None:
+            return
+        try:
+            widget.blockSignals(True)
+            try:
+                widget.setCurrentRow(-1)
+                if hasattr(widget, "clearSelection"):
+                    widget.clearSelection()
+            finally:
+                widget.blockSignals(False)
+        except Exception:
+            pass

@@ -3,11 +3,11 @@ from __future__ import annotations
 import logging
 from typing import Callable, Dict, List, Tuple
 
-from .checks import validate_program_setup
+from .checks import format_warning, validate_program_setup
 from .contour_features import normalize_relief_mode
 from .contour_logic import (
     build_contour_variants,
-    select_thread_relief_for_contour,
+    thread_relief_for_contour,
     thread_relief_spec,
     validate_contour_segments_for_profile,
 )
@@ -15,6 +15,7 @@ from .gcode_safety import get_machine_limit_warnings
 from .model import OpType, Operation
 from .preview_scene import PreviewScene, scene_from_legacy_paths
 from .translations import TRANSLATIONS
+from .ui_helpers import current_language
 from .ui_step_list_view import StepListView
 from .ui_preview_view import PreviewView
 
@@ -118,6 +119,12 @@ def setup_slice_view(handler) -> None:
             handler._log("[LatheEasyStep] slice callback fallback installed", level="info")
         except (RuntimeError, AttributeError) as exc:
             handler._log(f"[LatheEasyStep] slice callback fallback install failed: {exc}", level="warning")
+        # Raster/Fang/Konturpunkte (2026-10-04)
+        try:
+            from .ui_contour_grid import setup_contour_grid_controls
+            setup_contour_grid_controls(handler)
+        except (RuntimeError, AttributeError, TypeError) as exc:
+            handler._log(f"[LatheEasyStep] contour grid controls setup failed: {exc}", level="warning")
 
 
 def reset_preview_view(handler) -> None:
@@ -335,7 +342,7 @@ def collect_preview_state(
                 except ValueError:
                     continue
                 if relief is not None and bool(relief.get("internal")) == side_internal:
-                    selected = select_thread_relief_for_contour(contour_params, relief)
+                    selected = thread_relief_for_contour(contour_params, relief, thread_op)
                     if selected is not None:
                         reliefs.append(selected)
             if not reliefs:
@@ -348,6 +355,11 @@ def collect_preview_state(
 
     prog = handler._collect_program_header() or {}
     prog["__operations"] = list(handler.model.operations)
+    lang = current_language(handler)
+    # collect_program_header() liefert keine "lang" - fuer die Vorschau-
+    # Statusbox (anders als beim G-Code-Kommentarpfad) ist die aktuelle
+    # UI-Sprache hier aber bekannt, siehe current_language() oben.
+    prog["lang"] = lang
     # LES-044: die folgenden zwei Bloecke bleiben bewusst breit - jeder
     # aggregiert mehrere unabhaengige Funktionen (Warnungen: drei,
     # Rohteil-/Rueckzugs-/Sperrzonen-Vorschau: vier), deren jeweilige
@@ -358,11 +370,13 @@ def collect_preview_state(
     # dieser Datei. Beide betreffen nur die Vorschau-/Warnungsanzeige, nie
     # die G-Code-Erzeugung selbst.
     try:
-        prog["__warnings"] = (
-            get_machine_limit_warnings(prog)
-            + validate_program_setup(handler.model.operations, {**prog, "tools": getattr(getattr(handler, "_tool_table", None), "tools", {})})
-            + [detail["message"] for detail in handler._radius_warning_details()]
-        )
+        structured_warnings = validate_program_setup(
+            handler.model.operations,
+            {**prog, "tools": getattr(getattr(handler, "_tool_table", None), "tools", {})},
+        ) + handler._radius_warning_details()
+        prog["__warnings"] = get_machine_limit_warnings(prog) + [
+            format_warning(w, lang) for w in structured_warnings
+        ]
     except Exception as exc:
         _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "collect_preview_state", exc)
         prog["__warnings"] = []
@@ -416,7 +430,7 @@ def collect_preview_state(
                 except ValueError:
                     continue
                 if relief is not None and bool(relief.get("internal")) == side_internal:
-                    selected = select_thread_relief_for_contour(contour_params, relief)
+                    selected = thread_relief_for_contour(contour_params, relief, op)
                     if selected is not None:
                         reliefs.append(selected)
             if reliefs:
@@ -606,11 +620,39 @@ def refresh_preview(
         include_contour_preview=True,
         program_context=prog,
         active_operation=active_operation,
-        collision=_detect_preview_collision(scene.paths),
+        collision=_detect_preview_collision(scene.paths, {**prog, "tools": getattr(getattr(handler, "_tool_table", None), "tools", {})}),
     )
 
 
-def _detect_preview_collision(paths) -> bool:
+def _detect_preview_collision(paths, program=None) -> bool:
+    """Blinkende Kollisionsanzeige. F7 (Praxis-Audit 2026-10-02): ZB ist der
+    Beginn der Spannbacken und eine harte Grenze nur fuer Aussenwerkzeuge -
+    wie im Generator. Mit Programmkontext zaehlen die Bahnen der
+    Aussen-Steps (Operations-Klassifikation, nicht X) gegen ZB + Backenrand;
+    Innenbearbeitung darf axial an den Backen vorbei."""
+    if program is not None and program.get("__operations") is not None:
+        from .jaw_limit import jaw_limit, operation_is_external
+        limit = jaw_limit(program)
+        if limit is None:
+            return False
+        allowed = limit[0] + limit[1]
+        # Reuse the generator's geometry check for complete programs. The
+        # display paths alone omit compensation, cycles and frame retracts.
+        # Generation is pure (copies settings/operations), with no machine IO.
+        from .gcode_program import generate_program_gcode
+        try:
+            generate_program_gcode(program.get("__operations") or [], program)
+        except ValueError as exc:
+            if "message.chuck.jaw_limit_exceeded" in str(exc):
+                return True
+        except (TypeError, KeyError, AttributeError):
+            pass  # incomplete editing state: use the geometric paths below
+        try:
+            return any(z < allowed - 1e-6 for op in program.get("__operations") or []
+                       if operation_is_external(op) for z in _path_z_values(op.path or []))
+        except (TypeError, ValueError, IndexError, AttributeError) as exc:
+            _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "_detect_preview_collision", exc)
+            return False
     # LES-044: (TypeError, ValueError, IndexError, AttributeError) - liest
     # primitive-Dicts per .get()/Indexzugriff und entpackt p1/p2/points als
     # (x, z)-Paare; ein malformter Primitive-Eintrag (kein Dict, zu kurzes
@@ -646,3 +688,17 @@ def _detect_preview_collision(paths) -> bool:
     except (TypeError, ValueError, IndexError, AttributeError) as exc:
         _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "_detect_preview_collision", exc)
         return False
+
+
+def _path_z_values(path):
+    for item in path:
+        if isinstance(item, dict):
+            for key in ("p1", "p2", "start", "end"):
+                pt = item.get(key)
+                if isinstance(pt, (tuple, list)) and len(pt) >= 2:
+                    yield float(pt[1])
+            for pt in item.get("points", []) or []:
+                if isinstance(pt, (tuple, list)) and len(pt) >= 2:
+                    yield float(pt[1])
+        elif isinstance(item, (tuple, list)) and len(item) >= 2:
+            yield float(item[1])

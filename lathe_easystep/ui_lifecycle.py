@@ -141,7 +141,7 @@ def bootstrap_widget_refs(handler) -> None:
         "program_zra_absolute", "program_zri_absolute", "program_xt_absolute",
         "program_zt_absolute", "program_s1", "label_prog_s1", "program_s3", "label_prog_s3",
         "program_spindle", "program_tool", "program_npv", "program_spindle_mode",
-        "program_spindle_max_rpm", "program_park_mode", "program_toolchange_coords",
+        "program_spindle_max_rpm", "program_toolchange_position_mode", "program_park_mode", "program_toolchange_coords",
         "program_park_coords", "program_park_x", "program_park_z",
         "program_park_sequential", "program_optional_stop_toolchange", "program_preview_warnings",
         "face_mode", "face_edge_type",
@@ -156,6 +156,8 @@ def bootstrap_widget_refs(handler) -> None:
         "parting_mode", "parting_pause_enabled", "parting_pause_distance",
         "label_parting_slice_strategy", "parting_slice_strategy", "label_parting_slice_step",
         "parting_slice_step", "label_parting_allow_undercut", "parting_allow_undercut",
+        "label_parting_plunge_feed", "parting_plunge_feed",
+        "label_parting_preclear_depth", "parting_preclear_depth",
         "label_parting_depth", "label_parting_pause", "label_parting_pause_distance",
         "parting_undercut_mode", "parting_output_preference", "parting_undercut_tool",
         "parting_undercut_spindle", "parting_undercut_feed", "parting_optional_stop_before_undercut",
@@ -418,6 +420,13 @@ def _dock_preview_above_scroll(handler) -> None:
     preview_slice = root.findChild(QtWidgets.QWidget, "previewSliceWidget", QtCore.Qt.FindChildrenRecursively)
     button = root.findChild(QtWidgets.QAbstractButton, "btn_slice_view", QtCore.Qt.FindChildrenRecursively)
     reset_button = root.findChild(QtWidgets.QAbstractButton, "btn_reset_view", QtCore.Qt.FindChildrenRecursively)
+    # Raster/Fang/Konturpunkte (2026-10-04) gehoeren ebenfalls in die Leiste.
+    grid_controls = [widget for widget in (
+        root.findChild(QtWidgets.QAbstractButton, "btn_contour_edit_points", QtCore.Qt.FindChildrenRecursively),
+        root.findChild(QtWidgets.QAbstractButton, "btn_preview_grid", QtCore.Qt.FindChildrenRecursively),
+        root.findChild(QtWidgets.QAbstractButton, "btn_preview_snap", QtCore.Qt.FindChildrenRecursively),
+        root.findChild(QtWidgets.QComboBox, "preview_grid_step", QtCore.Qt.FindChildrenRecursively),
+    ) if widget is not None]
     if scroll is None or preview is None or preview_slice is None:
         return
     right_layout = scroll.parentWidget().layout() if scroll.parentWidget() is not None else None
@@ -441,8 +450,10 @@ def _dock_preview_above_scroll(handler) -> None:
         dock_layout = QtWidgets.QVBoxLayout(container)
         dock_layout.setContentsMargins(0, 0, 0, 0)
         dock_layout.setSpacing(6)
-        if button is not None or reset_button is not None:
+        if button is not None or reset_button is not None or grid_controls:
             controls = QtWidgets.QHBoxLayout()
+            for widget in grid_controls:
+                controls.addWidget(widget)
             controls.addStretch(1)
             if reset_button is not None:
                 controls.addWidget(reset_button)

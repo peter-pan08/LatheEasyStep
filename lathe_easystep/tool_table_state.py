@@ -26,6 +26,10 @@ class ToolTableState:
     tools: Dict[int, "Tool"] = field(default_factory=dict)
     loaded_tools: Dict[int, "Tool"] | None = None
     missing_iso: List[int] = field(default_factory=list)
+    # Anzeige: Pfad der aktuell verwendeten bzw. gespeicherten Tabelle und ein
+    # verstaendlicher Fehlertext (leer = alles in Ordnung). Nur Anzeigezustand.
+    path: str = ""
+    error: str = ""
 
     def set_tools(self, tools: Dict[int, "Tool"]) -> None:
         self.tools = tools

@@ -31,6 +31,52 @@
       </spacer>
      </item>
      <item>
+      <widget class="QToolButton" name="btn_contour_edit_points">
+       <property name="text">
+        <string>Punkte bearbeiten</string>
+       </property>
+       <property name="checkable">
+        <bool>true</bool>
+       </property>
+       <property name="toolTip">
+        <string>Konturpunkte in der Vorschau setzen und verschieben.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QToolButton" name="btn_preview_grid">
+       <property name="text">
+        <string>Raster</string>
+       </property>
+       <property name="checkable">
+        <bool>true</bool>
+       </property>
+       <property name="toolTip">
+        <string>Raster in der Vorschau anzeigen.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QToolButton" name="btn_preview_snap">
+       <property name="text">
+        <string>Fang</string>
+       </property>
+       <property name="checkable">
+        <bool>true</bool>
+       </property>
+       <property name="toolTip">
+        <string>Gesetzte und verschobene Konturpunkte auf das Raster legen.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QComboBox" name="preview_grid_step">
+       <property name="toolTip">
+        <string>Rasterweite fuer Anzeige und Fang (X als Durchmesser).</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QToolButton" name="btn_reset_view">
        <property name="text">
         <string>Ansicht zurücksetzen</string>

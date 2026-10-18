@@ -76,6 +76,11 @@ def _ensure_row(handler, layout: QtWidgets.QFormLayout, label_name: str, _label_
         existing_widget = None
     if existing_widget is None:
         existing_widget = handler._get_widget_by_name(widget.objectName())
+        # Funktionsaudit 2026-09-29: die tolerante Suche liefert fuer Namen mit
+        # "preview" das Vorschau-Widget - "program_preview_warnings" wurde
+        # dadurch nie angelegt (Einstellung im Panel nicht erreichbar).
+        if existing_widget is not None and getattr(existing_widget, "objectName", lambda: "")() != widget.objectName():
+            existing_widget = None
     if existing_widget is None:
         try:
             existing_widget = layout.parentWidget().findChild(type(widget), widget.objectName(), QtCore.Qt.FindChildrenRecursively)
@@ -183,9 +188,26 @@ def _ensure_program_widgets(handler, root) -> None:
     _ensure_row(
         handler,
         layout,
+        "label_program_toolchange_position_mode",
+        "Werkzeugwechselposition",
+        _combo(
+            [("LES (XT/ZT anfahren)", "les"), ("LinuxCNC/Maschine (kein XT/ZT)", "linuxcnc")],
+            "program_toolchange_position_mode",
+        ),
+    )
+    _ensure_row(
+        handler,
+        layout,
         "label_program_park_mode",
         "Parkmodus",
-        _combo([("Werkzeugwechselpunkt", "toolchange"), ("Freie Parkposition", "end_position")], "program_park_mode"),
+        _combo(
+            [
+                ("Werkzeugwechselpunkt", "toolchange"),
+                ("Freie Parkposition", "end_position"),
+                ("Position bei Programmstart", "program_start"),
+            ],
+            "program_park_mode",
+        ),
     )
     _ensure_row(
         handler,

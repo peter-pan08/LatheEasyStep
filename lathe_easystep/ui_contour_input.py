@@ -51,6 +51,8 @@ def collect_contour_segments(self) -> List[Dict[str, object]]:
 
         if edge_txt in ("chamfer", "fase"):
             edge = "chamfer"
+        elif edge_txt == "chamfer_legacy":
+            edge = "chamfer_legacy"     # Fase aus Programmen vor Format 5 (storage._migrate_v4_to_v5)
         elif edge_txt == "radius":
             edge = "radius"
         else:

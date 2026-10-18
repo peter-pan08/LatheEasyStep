@@ -5,6 +5,7 @@ import re
 
 from qtpy import QtCore, QtGui, QtWidgets
 
+from .tool_logic import tool_preview_tooltip
 from .translations import TRANSLATIONS
 from .ui_helpers import translate as _tr
 
@@ -29,6 +30,14 @@ def handle_load_tool_table(handler) -> None:
             return
 
         tools, missing_iso = handler._parse_tool_table(filepath)
+        if not tools:
+            # Bisherige Tabelle und gespeicherter Pfad bleiben unveraendert.
+            QtWidgets.QMessageBox.critical(
+                handler.root_widget or None,
+                _tr(handler, "dialog.app.title"),
+                _tr(handler, "message.tool_table.empty", path=filepath),
+            )
+            return
         handler._tool_table.tools = tools
         handler._tool_table.missing_iso = missing_iso
         handler._populate_tool_combos(tools)
@@ -39,6 +48,7 @@ def handle_load_tool_table(handler) -> None:
             handler.tool_table_path.setCursorPosition(0)
         if handler.lbl_tool_table_path:
             handler.lbl_tool_table_path.setText(filepath)
+        _set_tool_table_display(handler, filepath)
 
         settings.setValue("LatheEasyStep/ToolTablePath", filepath)
         handler._remember_dialog_path(
@@ -67,27 +77,92 @@ def handle_load_tool_table(handler) -> None:
         )
 
 
+def default_tool_table_path() -> str:
+    """`tool.tbl` im LinuxCNC-Konfigurationsordner (LatheEasyStep liegt in
+    `<config>/macros/LatheEasyStep/lathe_easystep/`)."""
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "tool.tbl"))
+
+
+def ini_tool_table_path() -> str | None:
+    """`[EMCIO]TOOL_TABLE` der laufenden Maschinen-INI (LinuxCNC setzt
+    `INI_FILE_NAME`), relativ zum INI-Ordner. Nur lesend."""
+    ini = os.environ.get("INI_FILE_NAME") or ""
+    if not ini or not os.path.isfile(ini):
+        return None
+    section = ""
+    try:
+        with open(ini, "r", encoding="utf-8", errors="replace") as handle:
+            for raw in handle:
+                line = raw.split("#", 1)[0].strip()
+                if line.startswith("[") and line.endswith("]"):
+                    section = line[1:-1].strip().upper()
+                elif section == "EMCIO" and "=" in line:
+                    key, value = (part.strip() for part in line.split("=", 1))
+                    if key.upper() == "TOOL_TABLE" and value:
+                        return os.path.abspath(os.path.join(os.path.dirname(ini), value))
+    except OSError:
+        return None
+    return None
+
+
+def _apply_loaded_tool_table(handler, filepath, tools, missing_iso) -> None:
+    handler._tool_table.tools = tools
+    handler._tool_table.missing_iso = missing_iso
+    handler._populate_tool_combos(tools)
+    handler._update_tool_previews()
+    if handler.tool_table_path:
+        handler.tool_table_path.setText(filepath)
+        handler.tool_table_path.setCursorPosition(0)
+    if handler.lbl_tool_table_path:
+        handler.lbl_tool_table_path.setText(filepath)
+    _set_tool_table_display(handler, filepath)
+
+
 def auto_load_tool_table(handler) -> None:
-    """Load the remembered/default tool table quietly during startup."""
+    """Load the remembered/default tool table quietly during startup.
+
+    Prioritaet: 1. vom Anwender ueber "Laden..." gewaehlte (gespeicherte)
+    Tabelle, ausschliesslich - ist sie nicht mehr vorhanden oder nicht lesbar,
+    wird das angezeigt und KEINE andere Tabelle stattdessen geladen; der
+    gespeicherte Pfad bleibt unveraendert. 2. Ohne gespeicherte Auswahl die
+    Tabelle der laufenden Maschinen-INI ([EMCIO]TOOL_TABLE, nur gelesen), dann
+    der Konfigurationsordner. Diese Vorgaben werden NICHT als Anwenderwahl
+    gespeichert. Die Tabelle selbst wird nie geschrieben."""
     if getattr(handler, "_tool_table_auto_loaded", False):
         return
     handler._tool_table_auto_loaded = True
 
+    remembered = ""
+    try:
+        remembered = QtCore.QSettings().value("LatheEasyStep/ToolTablePath", "", type=str) or ""
+    except Exception:
+        pass
+
+    if remembered:
+        error = ""
+        if not os.path.isfile(remembered):
+            error = _tr(handler, "message.tool_table.missing", path=remembered)
+        else:
+            try:
+                tools, missing_iso = handler._parse_tool_table(remembered)
+            except Exception as exc:
+                tools, missing_iso = {}, []
+                error = _tr(handler, "message.tool_table.unreadable", path=remembered, error=exc)
+            else:
+                if not tools:
+                    error = _tr(handler, "message.tool_table.empty", path=remembered)
+        if error:
+            _set_tool_table_display(handler, remembered, error)
+            handler._log(f"[LatheEasyStep] {error}", level="warning")
+            return
+        _apply_loaded_tool_table(handler, remembered, tools, missing_iso)
+        handler._log(f"[LatheEasyStep] Werkzeugtabelle automatisch geladen: {remembered}", level="info")
+        return
+
     candidates: list[str] = []
-    try:
-        settings = QtCore.QSettings()
-        last_path = settings.value("LatheEasyStep/ToolTablePath", "", type=str) or ""
-        if last_path:
-            candidates.append(last_path)
-    except Exception:
-        pass
-
-    try:
-        local_default = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "tool.tbl"))
-        candidates.append(local_default)
-    except Exception:
-        pass
-
+    for default in (ini_tool_table_path(), default_tool_table_path()):
+        if default and default not in candidates:
+            candidates.append(default)
     for filepath in candidates:
         try:
             if not filepath or not os.path.exists(filepath):
@@ -95,19 +170,7 @@ def auto_load_tool_table(handler) -> None:
             tools, missing_iso = handler._parse_tool_table(filepath)
             if not tools:
                 continue
-            handler._tool_table.tools = tools
-            handler._tool_table.missing_iso = missing_iso
-            handler._populate_tool_combos(tools)
-            handler._update_tool_previews()
-            if handler.tool_table_path:
-                handler.tool_table_path.setText(filepath)
-                handler.tool_table_path.setCursorPosition(0)
-            if handler.lbl_tool_table_path:
-                handler.lbl_tool_table_path.setText(filepath)
-            try:
-                QtCore.QSettings().setValue("LatheEasyStep/ToolTablePath", filepath)
-            except Exception:
-                pass
+            _apply_loaded_tool_table(handler, filepath, tools, missing_iso)
             handler._log(f"[LatheEasyStep] Werkzeugtabelle automatisch geladen: {filepath}", level="info")
             return
         except Exception as exc:
@@ -122,6 +185,8 @@ def populate_tool_combos(handler, tools) -> None:
         items = []
         for tool in sorted_tools:
             extras = []
+            # LinuxCNC: D = Durchmesser, Radius = D/2 (Funktionsaudit
+            # 2026-09-29; vorher "⌀0.4 R0.4" fuer denselben D-Wert).
             if tool.d and tool.d > 0:
                 extras.append(f"⌀{tool.d:.2f}".rstrip("0").rstrip(".") if tool.d % 1 else f"⌀{int(tool.d)}")
             if tool.radius_mm and tool.radius_mm > 0:
@@ -194,6 +259,10 @@ def update_tool_previews(handler) -> None:
                     QtCore.Qt.SmoothTransformation,
                 )
                 img_label.setPixmap(scaled)
+                try:
+                    img_label.setToolTip(tool_preview_tooltip(handler, tool))
+                except Exception:
+                    img_label.setToolTip("")
                 img_label.setText("")
             except Exception as exc:
                 handler._log(f"[LatheEasyStep] tool preview render failed for T{tool_num:02d}: {exc}", level="warning")
@@ -498,3 +567,93 @@ def on_tool_preview_calibration_changed(handler) -> None:
     except Exception:
         return
     handler._update_tool_previews()
+
+
+_X_DIRECTION_KEY = "LatheEasyStep/ToolPreviewFrontToolView"
+
+
+def init_tool_preview_x_direction(handler) -> bool:
+    """Bindet die (statisch im Reiter Programm liegende) Auswahl "X+ nach oben /
+    unten" an die bestehende Einstellung `ToolPreviewFrontToolView` (reine
+    Anzeige). Gibt False zurueck, solange das Widget noch nicht geladen ist
+    (Split-Reiter werden spaeter geladen)."""
+    combo = getattr(handler, "tool_preview_x_direction", None)
+    if combo is None:
+        try:
+            combo = handler._get_widget_by_name("tool_preview_x_direction")
+        except Exception:
+            combo = None
+    if combo is None:
+        return False
+    handler.tool_preview_x_direction = combo
+    try:
+        front = bool(QtCore.QSettings().value(_X_DIRECTION_KEY, False, type=bool))
+    except Exception:
+        front = False
+    combo.blockSignals(True)
+    combo.setCurrentIndex(1 if front else 0)
+    combo.blockSignals(False)
+    if not getattr(handler, "_tool_preview_x_direction_connected", False):
+        combo.currentIndexChanged.connect(handler._on_tool_preview_x_direction_changed)
+        handler._tool_preview_x_direction_connected = True
+    return True
+
+
+def on_tool_preview_x_direction_changed(handler) -> None:
+    combo = getattr(handler, "tool_preview_x_direction", None)
+    if combo is None:
+        return
+    try:
+        QtCore.QSettings().setValue(_X_DIRECTION_KEY, combo.currentIndex() == 1)
+    except Exception:
+        return
+    handler._update_tool_previews()
+
+
+def refresh_tool_table_display(handler) -> None:
+    """Zeigt Pfad und ggf. Fehler der Werkzeugtabelle in den (ggf. erst spaet
+    geladenen) Widgets des Reiters Programm. Quelle ist der Zustand in
+    `handler._tool_table` - nur Anzeige."""
+    state = getattr(handler, "_tool_table", None)
+    path = getattr(state, "path", "") or ""
+    error = getattr(state, "error", "") or ""
+
+    def _widget(name):
+        widget = getattr(handler, name, None)
+        if widget is None:
+            try:
+                widget = handler._get_widget_by_name(name)
+            except Exception:
+                widget = None
+            if widget is not None:
+                setattr(handler, name, widget)
+        return widget
+
+    field = _widget("tool_table_path")
+    if field is not None and (path or error):
+        try:
+            field.setText(path)
+            field.setCursorPosition(0)
+            field.setToolTip(path)
+            field.setStyleSheet("color: #b91c1c;" if error else "")
+        except Exception:
+            pass
+    status = _widget("tool_table_status")
+    if status is not None:
+        try:
+            status.setText(error)
+            status.setStyleSheet("color: #b91c1c;")
+            status.setVisible(bool(error))
+        except Exception:
+            pass
+
+
+def _set_tool_table_display(handler, path: str, error: str = "") -> None:
+    state = getattr(handler, "_tool_table", None)
+    if state is not None:
+        try:
+            state.path = path
+            state.error = error
+        except Exception:
+            pass
+    refresh_tool_table_display(handler)

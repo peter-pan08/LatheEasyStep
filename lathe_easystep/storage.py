@@ -18,7 +18,7 @@ GCODE_FILE_PATH_KEY = "__gcode_file_path"
 # version. Programm- und Step-Dateien teilen sich denselben Versionszaehler
 # und dieselbe Migrationskette (_MIGRATIONS) - eine Step-Datei ist inhaltlich
 # dieselbe Operation-Form wie ein Eintrag in operations[] einer Programmdatei.
-CURRENT_FORMAT_VERSION = 2
+CURRENT_FORMAT_VERSION = 5
 
 
 def _migrate_v1_to_v2(payload: Dict[str, object]) -> Dict[str, object]:
@@ -37,9 +37,97 @@ def _migrate_v1_to_v2(payload: Dict[str, object]) -> Dict[str, object]:
     return migrated
 
 
+def _parting_v2_to_v3(params: Dict[str, object]) -> None:
+    """Abstich bis v2: Z mit waehlbarem Bezug (Mitte/linke/rechte Flanke) und
+    radiale Tiefe. Ab v3 (Funktionsaudit 2026-09-29, Eingaben X0/Z0/X2): Z ist die Kante des Fertigteils - die Stechbreite
+    liegt immer auf der Futterseite - und das Ende ist ein Enddurchmesser.
+    Umgerechnet so, dass der Werkzeugweg identisch bleibt."""
+    def _num(key, default=0.0):
+        try:
+            return float(params.get(key, default) or 0.0)
+        except (TypeError, ValueError):
+            return float(default)
+
+    try:
+        lage = int(float(params.get("lage", 0) or 0))
+        ref = int(float(params.get("ref", 0) or 0))
+    except (TypeError, ValueError):
+        return
+    if lage != 0:
+        return
+    width = _num("width")
+    z = _num("z")
+    center = z + width / 2.0 if ref == 1 else z - width / 2.0 if ref == 2 else z
+    params["z"] = center + width / 2.0
+    params["ref"] = 2
+    if params.get("end_diameter") in (None, ""):
+        params["end_diameter"] = _num("diameter") - 2.0 * _num("depth")
+
+
+def _migrate_v2_to_v3(payload: Dict[str, object]) -> Dict[str, object]:
+    migrated = deepcopy(payload)
+    migrated["version"] = 3
+    entries = migrated.get("operations") if isinstance(migrated.get("operations"), list) else [migrated]
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("op_type") != OpType.GROOVE:
+            continue
+        params = entry.get("params")
+        if isinstance(params, dict) and str(params.get("process_type") or "").strip().lower() == "parting":
+            _parting_v2_to_v3(params)
+    return migrated
+
+
+def _migrate_v3_to_v4(payload: Dict[str, object]) -> Dict[str, object]:
+    """v3 -> v4: eigener Eintauchvorschub `plunge_feed` fuer Abspanen (Eintauchen
+    entlang der Flanke bei Hinterschnitt / Freistich "Voll in Kontur"). Bis v3
+    tauchte LES dort mit dem Schruppvorschub ein - genau dieser Wert wird
+    uebernommen, die Eintauchbewegungen behalten ihren Vorschub. Fehlt auch
+    der Schruppvorschub, der damals wirksame Generator-Standard 0,15. (Andere
+    Generatoraenderungen desselben Stands - gleichmaessige Schnittaufteilung,
+    Nachziehen mit I/J - aendern Schruppwege absichtlich, unabhaengig von
+    dieser Migration.)"""
+    migrated = deepcopy(payload)
+    migrated["version"] = 4
+    entries = migrated.get("operations") if isinstance(migrated.get("operations"), list) else [migrated]
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("op_type") != OpType.ABSPANEN:
+            continue
+        params = entry.get("params")
+        if isinstance(params, dict) and params.get("plunge_feed") in (None, ""):
+            feed = params.get("feed")
+            params["plunge_feed"] = 0.15 if feed in (None, "") else feed
+    return migrated
+
+
+def _migrate_v4_to_v5(payload: Dict[str, object]) -> Dict[str, object]:
+    """v4 -> v5 (2026-10-18): das Fasenmass der Kontur gilt jetzt in Werkstueckmass - gleiche Schenkel radial/axial
+    (Fase 1 an der Stirn = 1 mm radial, X-Durchmesser 2 mm, und 1 mm axial). Bis v4 wurde es entlang der Segmente in
+    Durchmesserkoordinaten abgetragen (dort 0,5 mm radial x 1 mm axial). Damit ein altes Programm nach dem Update kein
+    anderes Werkstueck erzeugt, werden seine Konturfasen zur Kantenart "chamfer_legacy" (alte Berechnung, in der
+    Oberflaeche als "Fase (Mass vor 0.9.1)" sichtbar). Eine Umrechnung auf das neue Mass gibt es nicht: die alte Fase
+    hat ungleiche Schenkel. Planen-Fasen rechneten schon immer im Werkstueckmass und bleiben unveraendert."""
+    migrated = deepcopy(payload)
+    migrated["version"] = 5
+    entries = migrated.get("operations") if isinstance(migrated.get("operations"), list) else [migrated]
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("op_type") != OpType.CONTOUR:
+            continue
+        params = entry.get("params")
+        segments = params.get("segments") if isinstance(params, dict) else None
+        for segment in segments if isinstance(segments, list) else []:
+            if not isinstance(segment, dict):
+                continue
+            for key in ("edge", "edge_type"):
+                if str(segment.get(key) or "").strip().lower() in ("chamfer", "fase"):
+                    segment[key] = "chamfer_legacy"
+    return migrated
+
+
 _MIGRATIONS: Dict[int, Callable[[Dict[str, object]], Dict[str, object]]] = {
     1: _migrate_v1_to_v2,
-    # 2: _migrate_v2_to_v3,  # zukuenftig hier ergaenzen, sequenziell verkettet
+    2: _migrate_v2_to_v3,
+    3: _migrate_v3_to_v4,
+    4: _migrate_v4_to_v5,
 }
 
 
@@ -111,6 +199,10 @@ def program_file_meta(
     step_files = []
     for idx, op in enumerate(operations or []):
         if getattr(op, "op_type", None) == OpType.PROGRAM_HEADER:
+            continue
+        # Seit 2026-09-29 sind Steps nicht mehr mit Step-Dateien verknuepft;
+        # Eintraege ohne Pfad (= jeder Step) werden nicht mehr geschrieben.
+        if not step_file_path(op):
             continue
         step_files.append(
             {

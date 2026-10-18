@@ -5,12 +5,41 @@ from typing import Callable, Dict, List, Tuple
 from .contour_logic import thread_relief_spec
 from .model import Operation
 from .numeric import finite_float, whole_number, validate_finite_data
-from .gcode_utils import gcode_comment, is_internal_side, is_left_hand, resolve_internal_safe_x, validate_internal_x_limit
+from .gcode_utils import LocalizedValueError, float_or_none, gcode_comment, is_internal_side, is_left_hand, resolve_internal_safe_x, validate_internal_x_limit
 from .gcode_safety import _motion_state, activate_pending_css
 
 
 THREAD_ORIENTATION_LABELS: Tuple[str, str] = ("Aussen", "Innen")
 THREAD_HAND_LABELS: Tuple[str, str] = ("Rechtsgewinde", "Linksgewinde")
+def _check_internal_thread_bore(op: Operation, settings: Dict[str, object] | None, major: float,
+                                approach_x: float, end_z: float, g76_start_z: float) -> None:
+    """Innengewinde gegen den bekannten Materialstand (2026-10-06, rs274):
+    G76 schneidet vom Kern-Ø nach aussen bis zum Nenn-Ø (M12x1,75: Zuege
+    Ø10,08 -> Ø12) und faehrt nach jedem Zug im Eilgang auf der Treiblinie
+    (Startdurchmesser approach_x, M12x1,75: Ø9,32) zurueck an den Start.
+    Ueber den ganzen G76-Z-Bereich muss die Bohrung daher nachweislich bis
+    approach_x offen sein (sonst Eilgang durchs Material, z. B. Bohrung Ø8),
+    darf aber nicht schon auf dem Nenn-Ø stehen (sonst kein Material fuer
+    das Gewinde - jeder Zug in Luft). Unbekannter Materialstand (kein XI,
+    kein Innen-Datensatz) lehnt wie bisher nicht ab."""
+    from .contour_logic import thread_core_diameter
+    from .gcode_roughing import proven_internal_rough_start_x
+    settings = settings or {}
+    xi = float_or_none(settings.get("xi")) or 0.0
+    if not (xi > 0.0 or any(len(key) > 1 and not key[1] for key in (settings.get("_roughed_material") or {}))):
+        return
+    opened = proven_internal_rough_start_x(settings, (end_z, g76_start_z), max(xi, 0.0))
+    z_from, z_to = max(end_z, g76_start_z), min(end_z, g76_start_z)
+    core = thread_core_diameter({"diameter": major}, op)
+    if opened >= major - 1e-6:
+        raise LocalizedValueError("message.thread.internal_no_material", size=f"M{major:g}", diameter=major,
+                                  open=round(opened, 3), core=round(core or 0.0, 3), z_from=z_from, z_to=z_to)
+    if opened < approach_x - 1e-6:
+        raise LocalizedValueError("message.thread.internal_bore_too_small", size=f"M{major:g}",
+                                  open=round(opened, 3), needed=round(approach_x, 3), core=round(core or 0.0, 3),
+                                  z_from=z_from, z_to=z_to)
+
+
 def generate_thread_gcode(
     op: Operation,
     settings: Dict[str, object] | None,
@@ -43,6 +72,18 @@ def generate_thread_gcode(
     )
     z_dir = -1.0 if hand_idx == 0 else 1.0
     end_z = start_z + (z_dir * abs(length))
+    # LES-056 (2026-09-29): ein Gewinde, dessen Z-Bereich das Rohteil nicht
+    # mindestens eine Steigung lang ueberdeckt, schneidet nur Luft - z. B.
+    # Linksgewinde (Richtung +Z) mit "Gewindestart Z" an der Stirnseite.
+    # Ein bewusst vor das Werkstueck gelegter Anlauf bleibt zulaessig.
+    stock_front = float_or_none((settings or {}).get("za"))
+    stock_back = float_or_none((settings or {}).get("zi"))
+    if stock_front is not None:
+        lo, hi = sorted((start_z, end_z))
+        back = stock_back if stock_back is not None and stock_back < stock_front else lo
+        if min(hi, stock_front) - max(lo, back) < abs(pitch) - 1e-9:
+            raise LocalizedValueError("message.thread.outside_stock", start_z=start_z, end_z=end_z,
+                                      stock_front=stock_front)
 
     def automatic_positive(key, default):
         raw = op.params.get(key)
@@ -104,6 +145,20 @@ def generate_thread_gcode(
     if e_val > length / 2:
         raise ValueError("THREAD Taperlaenge E darf die halbe Gewindelaenge nicht uebersteigen.")
 
+    # Anlaufweg: G76 beginnt jeden Zug um diesen Weg vor "Gewindestart Z"
+    # (gegen die Schnittrichtung), damit die Z-Achse nach dem Spindel-Index
+    # schon auf Gewindevorschub ist, wenn der Gewindeanfang erreicht wird.
+    # Die Steigung bleibt synchron, das Gewinde beginnt nur frueher - der Weg
+    # muss im Freien liegen (siehe `_thread_start_is_free`). Ein schraeger
+    # Einlauf (G76 E/L am Anfang) beginnt am G76-Startpunkt und laege dann im
+    # Freien - beides zusammen ist widerspruechlich.
+    approach_length = finite_float(op.params.get("approach_length", 0.0) or 0.0, "approach_length")
+    if approach_length < 0.0:
+        raise LocalizedValueError("message.thread.approach_negative")
+    if approach_length > 0.0 and lead_in > 0.0:
+        raise LocalizedValueError("message.thread.approach_with_lead_in")
+    g76_start_z = start_z - z_dir * approach_length
+
     orientation_raw = op.params.get("orientation", 0)
     internal = is_internal_side(orientation_raw)
     orientation_idx = 1 if internal else 0
@@ -129,6 +184,7 @@ def generate_thread_gcode(
             [major_diameter, minor_diameter, approach_x],
             op_label="Innengewinde",
         )
+        _check_internal_thread_bore(op, settings, major_diameter, approach_x, end_z, g76_start_z)
     else:
         peak_offset = -abs(peak_offset)
         approach_x = major_diameter - peak_offset
@@ -142,6 +198,10 @@ def generate_thread_gcode(
     if lead_in > 0.0 or lead_out > 0.0:
         comments.append(
             f"({gcode_comment('gcode.comment.thread.taper', lang, lead_in=f'{lead_in:.3f}', lead_out=f'{lead_out:.3f}', e_val=f'{e_val:.3f}', l_val=l_val)})"
+        )
+    if approach_length > 0.0:
+        comments.append(
+            f"({gcode_comment('gcode.comment.thread.approach', lang, length=f'{approach_length:.3f}', z=f'{g76_start_z:.3f}')})"
         )
     relief_mode = str(op.params.get("relief_mode", "off") or "off").strip().lower()
     relief_norm = str(op.params.get("relief_norm", "DIN 76-A") or "DIN 76-A").strip()
@@ -200,13 +260,13 @@ def generate_thread_gcode(
         # erzeugte sonst einen unnoetigen Rueckzug (Z wird zwischenzeitlich
         # groesser/weiter vom Material weg, bevor wieder auf start_z
         # zugefahren wird) - real beobachtet und gemeldet.
-        emit_approach(lines, safe_x, start_z, settings)
+        emit_approach(lines, safe_x, g76_start_z, settings)
         if abs(approach_x - safe_x) > 1e-9:
             lines.append(f"G0 X{approach_x:.3f}")
     else:
         emit_approach(lines, approach_x, safe_z, settings)
-        if abs(start_z - safe_z) > 1e-9:
-            lines.append(f"G0 Z{start_z:.3f}")
+        if abs(g76_start_z - safe_z) > 1e-9:
+            lines.append(f"G0 Z{g76_start_z:.3f}")
     activate_pending_css(lines, settings)
     lines.append(
         (

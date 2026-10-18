@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from qtpy import QtWidgets
+from qtpy import QtCore, QtWidgets
 
 
 def connect_resolver_fallbacks(handler) -> None:
@@ -33,11 +33,26 @@ def connect_resolver_fallbacks(handler) -> None:
 
 
 def connect_tool_preview_signals(handler) -> None:
+    # Split tabs are loaded after the initial widget-reference bootstrap.
+    handler._ensure_tool_preview_widgets()
     for combo_name in ["face_tool", "drill_tool", "groove_tool", "thread_tool", "parting_tool", "key_tool"]:
         combo = getattr(handler, combo_name, None)
-        if combo and not getattr(handler, f"_{combo_name}_connected", False):
+        if combo is not None and not getattr(handler, f"_{combo_name}_connected", False):
             combo.currentIndexChanged.connect(handler._update_tool_previews)
             setattr(handler, f"_{combo_name}_connected", True)
+    # Reiter Programm: X-Richtung der Vorschau binden, Tabellenpfad anzeigen
+    # (beides kann erst nach dem Laden der Split-Reiter verfuegbar sein).
+    try:
+        handler._init_tool_preview_x_direction()
+        handler._refresh_tool_table_display()
+        # Der Start-Autoload kann vor dem Laden der Split-Reiter laufen; dann
+        # fehlten Werkzeug-Combos und Vorschauen trotz geladener Tabelle.
+        loaded = getattr(getattr(handler, "_tool_table", None), "loaded_tools", None)
+        if loaded:
+            handler._populate_tool_combos(loaded)
+            handler._update_tool_previews()
+    except Exception as exc:
+        handler._log(f"[LatheEasyStep] tool preview/table display init failed: {exc}", level="warning")
 
 
 def connect_param_change_signals(handler) -> None:
@@ -59,7 +74,67 @@ def connect_param_change_signals(handler) -> None:
             handler._connected_param_widgets.add(widget)
 
 
+_GLOBAL_FORM_WIDGET_NAMES = (
+    "program_npv", "program_retract_mode", "program_machine_profile", "program_chuck_size",
+    "program_chuck_part_type", "program_chuck_grip_mode", "program_chuck_profile",
+    "program_spindle_mode", "program_toolchange_coords", "program_toolchange_position_mode",
+    "program_park_mode", "program_park_coords", "program_xa", "program_xi", "program_za",
+    "program_zi", "program_zb", "program_xra", "program_xri", "program_zra", "program_zri",
+    "program_w", "program_l", "program_n", "program_sw", "program_xt", "program_zt",
+    "program_sc", "program_chuck_x_min", "program_chuck_x_max", "program_chuck_z_limit",
+    "program_spindle_max_rpm", "program_park_x", "program_park_z", "program_s1", "program_s3",
+    "program_xra_absolute", "program_xri_absolute", "program_zra_absolute",
+    "program_zri_absolute", "program_xt_absolute", "program_zt_absolute",
+    "program_has_subspindle", "program_park_sequential", "program_optional_stop_toolchange",
+    "program_preview_warnings", "program_name",
+)
+
+
+def _resolve_global_form_widgets(handler) -> None:
+    """Fund 2026-09-28: `bootstrap_widget_refs()` laeuft, bevor der
+    Programm-Reiter (Split-UI) geladen ist; die `program_*`-Attribute waren
+    beim Verbinden deshalb `None` und wurden erst spaeter lazy in
+    `collect_program_header()` gesetzt. Im echten Panel hatten Rohteil-,
+    Rueckzugs-, Futter-, Maschinenprofil-, Form- und Namensfelder dadurch
+    keinerlei Wirkung auf Vorschau, Futter-Preset, Sichtbarkeit und
+    Dirty-State."""
+    for name in _GLOBAL_FORM_WIDGET_NAMES:
+        if getattr(handler, name, None) is None:
+            try:
+                widget = handler._get_widget_by_name(name)
+            except Exception:
+                widget = None
+            if widget is not None:
+                setattr(handler, name, widget)
+    if getattr(handler, "program_unit", None) is None:
+        try:
+            handler.program_unit = handler._find_unit_combo()
+        except Exception:
+            pass
+    if getattr(handler, "program_shape", None) is None:
+        try:
+            handler.program_shape = handler._find_shape_combo()
+        except Exception:
+            pass
+
+
+def _global_change_relay(handler, widget):
+    """`HandlerClass` ist kein QObject und hat kein `sender()`; ohne Absender
+    wendete `handle_global_change()` weder das Maschinenprofil an noch
+    markierte es Programmkopf-Aenderungen als ungespeichert (Fund 2026-09-28).
+    Der Absender wird deshalb explizit mitgegeben."""
+    def _relay(*_args):
+        previous = getattr(handler, "_global_change_sender", None)
+        handler._global_change_sender = widget
+        try:
+            handler._handle_global_change()
+        finally:
+            handler._global_change_sender = previous
+    return _relay
+
+
 def connect_global_form_signals(handler) -> None:
+    _resolve_global_form_widgets(handler)
     for widget in (
         getattr(handler, "program_npv", None),
         getattr(handler, "program_shape", None),
@@ -71,11 +146,12 @@ def connect_global_form_signals(handler) -> None:
         getattr(handler, "program_chuck_profile", None),
         getattr(handler, "program_spindle_mode", None),
         getattr(handler, "program_toolchange_coords", None),
+        getattr(handler, "program_toolchange_position_mode", None),
         getattr(handler, "program_park_mode", None),
         getattr(handler, "program_park_coords", None),
     ):
         if widget and widget not in handler._connected_global_widgets:
-            widget.currentIndexChanged.connect(handler._handle_global_change)
+            widget.currentIndexChanged.connect(_global_change_relay(handler, widget))
             handler._connected_global_widgets.add(widget)
     for widget in (
         getattr(handler, "program_xa", None),
@@ -104,7 +180,7 @@ def connect_global_form_signals(handler) -> None:
         getattr(handler, "program_s3", None),
     ):
         if widget and widget not in handler._connected_global_widgets and hasattr(widget, "valueChanged"):
-            widget.valueChanged.connect(handler._handle_global_change)
+            widget.valueChanged.connect(_global_change_relay(handler, widget))
             handler._connected_global_widgets.add(widget)
     for widget in (
         getattr(handler, "program_xra_absolute", None),
@@ -119,14 +195,14 @@ def connect_global_form_signals(handler) -> None:
         getattr(handler, "program_preview_warnings", None),
     ):
         if widget and widget not in handler._connected_global_widgets and hasattr(widget, "toggled"):
-            widget.toggled.connect(handler._handle_global_change)
+            widget.toggled.connect(_global_change_relay(handler, widget))
             handler._connected_global_widgets.add(widget)
     line_edit = getattr(handler, "program_name", None)
     if line_edit and line_edit not in handler._connected_global_widgets and hasattr(line_edit, "textChanged"):
-        line_edit.textChanged.connect(handler._handle_global_change)
+        line_edit.textChanged.connect(_global_change_relay(handler, line_edit))
         handler._connected_global_widgets.add(line_edit)
     if handler.program_unit and handler.program_unit not in handler._connected_global_widgets:
-        handler.program_unit.currentIndexChanged.connect(handler._handle_global_change)
+        handler.program_unit.currentIndexChanged.connect(_global_change_relay(handler, handler.program_unit))
         handler._connected_global_widgets.add(handler.program_unit)
     if (
         handler.program_has_subspindle
@@ -179,6 +255,66 @@ def connect_mode_visibility_signals(handler) -> None:
         pass
 
 
+def connect_contour_signals(handler) -> None:
+    """Verbindet Kontur-Reiter-Widgets genau einmal.
+
+    Fund 2026-09-28: diese Verbindungen lagen bis dahin ausschliesslich in
+    `_apply_thread_tooltips()`/`_apply_groove_tooltips()`, die seit Juli 2026
+    nirgends mehr aufgerufen werden - im echten Panel waren "Segment +/-",
+    Zeile hoch/runter, Tabellen-Edits, Start X/Z, Konturname und die
+    Kantenvorlage dadurch ohne Wirkung."""
+    for btn_attr, slot, flag in (
+        ("contour_new", handler._handle_contour_new, "_contour_new_connected"),
+        ("contour_add_segment", handler._handle_contour_add_segment, "_contour_add_connected"),
+        ("contour_delete_segment", handler._handle_contour_delete_segment, "_contour_delete_connected"),
+        ("contour_move_up", handler._handle_contour_move_up, "_contour_move_up_connected"),
+        ("contour_move_down", handler._handle_contour_move_down, "_contour_move_down_connected"),
+    ):
+        btn = getattr(handler, btn_attr, None)
+        if btn is None:
+            try:
+                btn = handler._get_widget_by_name(btn_attr)
+            except Exception:
+                btn = None
+            if btn is not None:
+                setattr(handler, btn_attr, btn)
+        if btn is not None and not getattr(handler, flag, False):
+            btn.clicked.connect(slot)
+            setattr(handler, flag, True)
+
+    table = getattr(handler, "contour_segments", None)
+    if table is not None and not getattr(handler, "_contour_table_connected", False):
+        table.itemChanged.connect(handler._handle_contour_table_change)
+        table.currentCellChanged.connect(handler._handle_contour_row_select)
+        handler._contour_table_connected = True
+
+    start_x = getattr(handler, "contour_start_x", None)
+    if start_x is not None and not getattr(handler, "_contour_start_x_connected", False):
+        start_x.valueChanged.connect(handler._update_contour_preview_temp)
+        start_x.valueChanged.connect(handler._handle_contour_start_change)
+        handler._contour_start_x_connected = True
+    start_z = getattr(handler, "contour_start_z", None)
+    if start_z is not None and not getattr(handler, "_contour_start_z_connected", False):
+        start_z.valueChanged.connect(handler._update_contour_preview_temp)
+        start_z.valueChanged.connect(handler._handle_contour_start_change)
+        handler._contour_start_z_connected = True
+    name = getattr(handler, "contour_name", None)
+    if name is not None and not getattr(handler, "_contour_name_connected", False):
+        name.textChanged.connect(handler._update_contour_preview_temp)
+        name.textChanged.connect(handler._update_parting_contour_choices)
+        name.textChanged.connect(handler._handle_contour_name_change)
+        handler._contour_name_connected = True
+
+    edge_type = getattr(handler, "contour_edge_type", None)
+    if edge_type is not None and not getattr(handler, "_contour_edge_type_connected", False):
+        edge_type.currentIndexChanged.connect(handler._handle_contour_edge_change)
+        handler._contour_edge_type_connected = True
+    edge_size = getattr(handler, "contour_edge_size", None)
+    if edge_size is not None and not getattr(handler, "_contour_edge_size_connected", False):
+        edge_size.valueChanged.connect(handler._handle_contour_edge_change)
+        handler._contour_edge_size_connected = True
+
+
 def connect_list_ops_signals(handler) -> None:
     widget = getattr(handler, "list_ops", None)
     if widget is None:
@@ -191,6 +327,16 @@ def connect_list_ops_signals(handler) -> None:
         handler._list_ops_activate_connected = False
         handler._list_ops_signal_widget = widget
 
+    # Anwenderpruefung 2026-09-29: ohne ausgewaehlte Zeile (Formular =
+    # Entwurf fuer einen neuen Step) setzt eine QListWidget beim Erhalt des
+    # Fokus per Fokuskette (z. B. wenn der Reiter mit dem fokussierten
+    # Eingabefeld ausgeblendet wird) selbst Zeile 0 als aktuell - das waehlte
+    # still den Programmkopf aus und schaltete den Reiter um. Fokus nur per
+    # Klick; Pfeiltasten funktionieren danach wie gewohnt.
+    try:
+        widget.setFocusPolicy(QtCore.Qt.ClickFocus)
+    except Exception:
+        pass
     if not getattr(handler, "_list_ops_connected", False):
         try:
             widget.currentRowChanged.connect(handler._handle_selection_change)
@@ -234,27 +380,37 @@ def connect_core_signals(handler) -> None:
     handler._connect_button_once(handler.btn_save_program, handler._handle_save_program, "_btn_save_program_connected")
     handler._connect_button_once(handler.btn_load_program, handler._handle_load_program, "_btn_load_program_connected")
     connect_list_ops_signals(handler)
+    handler._connect_contour_signals()
     if handler.tab_params and not getattr(handler, "_tab_params_connected", False):
         handler.tab_params.currentChanged.connect(handler._handle_tab_changed)
         handler._tab_params_connected = True
+    # Befund 2026-10-01 (Real-Qt-Panel): die Reiter-Widgets sind beim
+    # Verbinden nicht immer als Attribut gebunden (None) - dann blieb der
+    # Moduswechsel ohne Sichtbarkeitsaktualisierung. Wie bei "Hinterschnitt
+    # erlauben" ueber die Namenssuche.
+    for name, flag in (("parting_mode", "_parting_mode_connected"),
+                       ("parting_undercut_mode", "_parting_undercut_mode_connected")):
+        combo = getattr(handler, name, None)
+        if combo is None and callable(getattr(handler, "_get_widget_by_name", None)):
+            combo = handler._get_widget_by_name(name)
+        if combo is not None and hasattr(combo, "currentIndexChanged") and not getattr(handler, flag, False):
+            combo.currentIndexChanged.connect(handler._update_parting_mode_visibility)
+            setattr(handler, flag, True)
+    allow_box = getattr(handler, "parting_allow_undercut", None)
+    if allow_box is None and callable(getattr(handler, "_get_widget_by_name", None)):
+        allow_box = handler._get_widget_by_name("parting_allow_undercut")
     if (
-        handler.parting_mode
-        and hasattr(handler.parting_mode, "currentIndexChanged")
-        and not getattr(handler, "_parting_mode_connected", False)
+        allow_box is not None
+        and hasattr(allow_box, "toggled")
+        and not getattr(handler, "_parting_allow_undercut_connected", False)
     ):
-        handler.parting_mode.currentIndexChanged.connect(handler._update_parting_mode_visibility)
-        handler._parting_mode_connected = True
-    if (
-        getattr(handler, "parting_undercut_mode", None)
-        and hasattr(handler.parting_undercut_mode, "currentIndexChanged")
-        and not getattr(handler, "_parting_undercut_mode_connected", False)
-    ):
-        handler.parting_undercut_mode.currentIndexChanged.connect(handler._update_parting_mode_visibility)
-        handler._parting_undercut_mode_connected = True
-    if (
-        getattr(handler, "groove_process_type", None)
-        and hasattr(handler.groove_process_type, "currentIndexChanged")
-        and not getattr(handler, "_groove_process_type_connected", False)
-    ):
-        handler.groove_process_type.currentIndexChanged.connect(handler._update_groove_tab_ui)
-        handler._groove_process_type_connected = True
+        allow_box.toggled.connect(lambda _checked: handler._update_parting_mode_visibility())
+        handler._parting_allow_undercut_connected = True
+    # Funktionsaudit 2026-09-29: die Einstich-Reiter-Logik (Abstich-Felder,
+    # Werkzeugbreite, Z-Beschriftung, Lage-/Bezugsbild) wurde nur ueber
+    # "Vorlage laden" eingerichtet; im normalen Start brach
+    # update_groove_tab_ui() mangels gebundener Widgets still ab.
+    try:
+        handler._setup_groove_tab_ui()
+    except Exception:
+        pass

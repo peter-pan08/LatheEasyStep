@@ -5,15 +5,19 @@ import builtins
 import json
 import os
 import tempfile
+from typing import List
 
 from qtpy import QtCore, QtWidgets
 
 from .model import OpType
+from .tool_geometry_gate import unverified_cause
+from .ui_geometry_ack import GcodeGenerationCancelled
 from .ui_helpers import translate as _tr
 from .persistence import build_program_data as build_program_data_payload
-from .storage import CURRENT_FORMAT_VERSION, parse_program_payload, parse_step_payload, atomic_write_json
+from .storage import CURRENT_FORMAT_VERSION, STEP_FILE_PATH_KEY, parse_program_payload, parse_step_payload, atomic_write_json
 from .ui_messages import format_user_error
 from .ui_step_list_view import StepListView
+from .ui_contour import contour_name_taken
 
 
 def build_program_data(handler):
@@ -37,24 +41,13 @@ def build_program_data(handler):
 
 
 def write_program_file(handler, file_path: str) -> None:
+    """Die .lse enthaelt das vollstaendige Programm mit allen Steps; eigene
+    .step.json-Dateien sind dafuer nicht noetig (Vorlagen-Block 2026-09-29,
+    vorher erzwang LES-047 hier fuer jeden Step einen Dateidialog)."""
     program_path = handler._normalized_file_path(file_path) or file_path
     previous_program_path = handler._current_program_path
     handler._current_program_path = program_path
     try:
-        parent = handler.root_widget or handler._find_root_widget()
-        settings = QtCore.QSettings()
-        base_dir = os.path.dirname(program_path)
-        for idx, op in enumerate(handler.model.operations):
-            if op.op_type == OpType.PROGRAM_HEADER:
-                continue
-            if not handler._ensure_step_file_link(
-                op,
-                index_hint=idx,
-                parent=parent,
-                settings=settings,
-                base_dir=base_dir,
-            ):
-                raise ValueError("Programmspeichern abgebrochen: fuer mindestens einen Step fehlt eine Step-Datei.")
         program_data = handler._build_program_data()
         atomic_write_json(program_path, program_data, default=str)
     except Exception:
@@ -63,19 +56,50 @@ def write_program_file(handler, file_path: str) -> None:
 
 
 def write_step_file(handler, op, file_path):
+    """Step als wiederverwendbare Vorlage schreiben. Der Programmschritt
+    wird NICHT mit der Datei verknuepft - spaetere Aenderungen am Step
+    veraendern die Vorlage nie (Vorlagen-Block 2026-09-29)."""
     normalized = handler._normalized_file_path(file_path) or file_path
     snapshot = deepcopy(op)
-    handler._set_step_file_path(snapshot, normalized)
+    snapshot.params.pop(STEP_FILE_PATH_KEY, None)
     step_data = handler._operation_to_step_data(snapshot)
     step_data["version"] = CURRENT_FORMAT_VERSION
     atomic_write_json(normalized, step_data)
-    handler._set_step_file_path(op, normalized)
     return normalized
+
+
+def drop_step_file_link(op) -> None:
+    """Altbestand (LES-047): `__step_file_path` koppelte einen Step an eine
+    .step.json, in die "Aenderungen speichern" zurueckschrieb. Vorlage und
+    Programmschritt sind entkoppelt - die Verknuepfung wird beim Laden
+    verworfen."""
+    params = getattr(op, "params", None)
+    if isinstance(params, dict):
+        params.pop(STEP_FILE_PATH_KEY, None)
+
+
+def _gcode_lines_with_confirmation(handler) -> List[str]:
+    """Regulaere Erzeugung; scheitert sie NUR an unbekannter Werkzeuggeometrie (Klasse B), zeigt ein Sammellauf
+    alle Befunde und der Anwender muss die Erzeugung ausdruecklich freigeben. Jede andere Ablehnung
+    (Klasse C) wird unveraendert geworfen - der Dialog ersetzt keine Sicherheitspruefung. Abbruch:
+    `GcodeGenerationCancelled`, bevor irgendeine Datei angefasst wird."""
+    try:
+        return handler._build_gcode_lines()
+    except Exception as exc:
+        if unverified_cause(exc) is None:
+            raise
+        first = exc
+    review = handler._review_unverified_geometry()      # andere Ablehnungen werfen hier
+    if not review.findings:
+        raise first
+    if not handler._confirm_unverified_geometry(review):
+        raise GcodeGenerationCancelled()
+    return handler._build_gcode_lines(unverified_ack=review.token)
 
 
 def write_gcode_file(handler, file_path: str) -> None:
     gcode_path = handler._normalized_file_path(file_path) or file_path
-    lines = handler._build_gcode_lines()
+    lines = _gcode_lines_with_confirmation(handler)
     if not isinstance(lines, list) or len(lines) < 4:
         raise ValueError("G-Code-Erzeugung lieferte kein vollstaendiges Programm; Datei wurde nicht geschrieben.")
     directory = os.path.dirname(os.path.abspath(gcode_path)) or "."
@@ -126,7 +150,11 @@ def handle_save_step(handler, *, step_file_filter: str) -> None:
             "LatheEasyStep/StepLastDir",
             "LatheEasyStep/LastDialogDir",
         )
-        default_name = os.path.join(start_dir, "lathe_step.step.json")
+        # Vorschlag aus Konturname bzw. Operationstyp; Ueberschreiben einer
+        # vorhandenen Vorlage bestaetigt der Qt-Speichern-Dialog selbst.
+        default_name = os.path.join(
+            start_dir, handler._step_filename_stem(handler.model.operations[idx]) + ".step.json"
+        )
         file_path, _ = QtWidgets.QFileDialog.getSaveFileName(
             parent,
             _tr(handler, "dialog.step.save.title"),
@@ -153,30 +181,10 @@ def handle_save_step(handler, *, step_file_filter: str) -> None:
             "LatheEasyStep/StepLastDir",
             "LatheEasyStep/LastDialogDir",
         )
-        QtWidgets.QMessageBox.information(parent, _tr(handler, "dialog.step.save.title"), _tr(handler, "message.step.saved", path=file_path))
-        try:
-            handler._clear_dirty_operation(idx)
-            if (
-                not handler._dirty.operation_indices
-                and not handler._dirty.program_header_dirty
-                and handler._dirty.program_structure_dirty
-                and not handler._normalized_file_path(getattr(handler, "_current_program_path", None))
-            ):
-                handler._clear_program_dirty(structure=True)
-        except Exception:
-            pass
-        try:
-            gcode_path = handler._normalized_file_path(getattr(handler, "_current_gcode_path", None))
-            if gcode_path and not handler._has_unsaved_changes():
-                handler._write_gcode_file(gcode_path)
-                handler._remember_dialog_path(
-                    settings,
-                    gcode_path,
-                    "LatheEasyStep/GcodeLastDir",
-                    "LatheEasyStep/LastDialogDir",
-                )
-        except Exception:
-            pass
+        # Vorlagen-Block 2026-09-29: der Export aendert weder das Programm
+        # noch dessen Speicherzustand und schreibt keinen G-Code (vorher:
+        # Dirty-Zustand des Steps geloescht, ggf. G-Code neu geschrieben).
+        handler._set_status_notice(_tr(handler, "status.step.template_saved", name=os.path.basename(file_path)))
     finally:
         handler._runtime.saving_step = False
 
@@ -217,12 +225,27 @@ def handle_load_step(handler, *, step_file_filter: str) -> None:
             data = parse_step_payload(data)
             op = handler._step_data_to_operation(data)
         except ValueError as exc:
-            QtWidgets.QMessageBox.warning(parent, _tr(handler, "dialog.step.load.title"), str(exc))
+            QtWidgets.QMessageBox.warning(
+                parent,
+                _tr(handler, "dialog.step.load.title"),
+                format_user_error(handler, exc, fallback_title=_tr(handler, "message.step.load_failed")),
+            )
             return
         if op is None:
             QtWidgets.QMessageBox.warning(parent, _tr(handler, "dialog.step.load.title"), _tr(handler, "message.step.invalid"))
             return
-        handler._set_step_file_path(op, file_path)
+        if op.op_type == OpType.CONTOUR and contour_name_taken(handler, op.params.get("name")):
+            # Wie beim Hinzufuegen: Abspanen waehlt Konturen ueber den Namen.
+            QtWidgets.QMessageBox.warning(
+                parent,
+                _tr(handler, "dialog.contour.name.title"),
+                _tr(handler, "message.contour.duplicate_name", name=str(op.params.get("name")).strip()),
+            )
+            return
+        # Vorlage importieren: neuer, unabhaengiger Programmschritt - keine
+        # Verknuepfung zur Datei (vorher `__step_file_path`, ueber die
+        # "Aenderungen speichern" in die Vorlage zurueckschrieb).
+        drop_step_file_link(op)
         handler._insert_loaded_operation(op)
         handler._remember_dialog_path(
             settings,
@@ -246,6 +269,7 @@ def handle_load_step(handler, *, step_file_filter: str) -> None:
             handler._mark_program_structure_dirty()
         except Exception:
             pass
+        handler._set_status_notice(_tr(handler, "status.step.template_loaded", name=os.path.basename(file_path)))
     finally:
         handler._runtime.loading_step = False
 
@@ -277,16 +301,14 @@ def handle_save_program(handler) -> None:
             "LatheEasyStep/ProgramLastDir",
             "LatheEasyStep/LastDialogDir",
         )
-        QtWidgets.QMessageBox.information(
-            parent,
-            _tr(handler, "dialog.program.saved.title"),
-            _tr(handler, "message.program.saved", path=file_path),
-        )
+        # Die .lse enthaelt alle Steps: danach ist nichts mehr ungespeichert
+        # (vorher blieben geaenderte Steps "ungespeichert", bis sie in eine
+        # eigene Step-Datei geschrieben waren). Erfolg in der Statuszeile.
         try:
-            handler._dirty.program_dirty = False
-            handler._update_dirty_status()
+            handler._clear_dirty_state()
         except Exception:
             pass
+        handler._set_status_notice(_tr(handler, "status.program.saved", name=os.path.basename(file_path)))
     except Exception as exc:
         QtWidgets.QMessageBox.critical(
             parent or None,
@@ -327,7 +349,11 @@ def handle_load_program(handler) -> None:
                 file_path,
             )
         except ValueError as exc:
-            QtWidgets.QMessageBox.warning(parent, _tr(handler, "dialog.program.load.title"), str(exc))
+            QtWidgets.QMessageBox.warning(
+                parent,
+                _tr(handler, "dialog.program.load.title"),
+                format_user_error(handler, exc, fallback_title=_tr(handler, "message.program.load_failed")),
+            )
             return
 
         # SICHERHEITSFUND 2026-09-20 (LES-052 Abschnitt 3): das komplette neue
@@ -342,6 +368,7 @@ def handle_load_program(handler) -> None:
         for op_dict in ops_data:
             op = handler._step_data_to_operation(op_dict)
             if op is not None:
+                drop_step_file_link(op)
                 new_operations.append(op)
 
         handler.model.operations.clear()
@@ -381,10 +408,8 @@ def handle_load_program(handler) -> None:
             handler._clear_dirty_state()
         except Exception:
             pass
-        QtWidgets.QMessageBox.information(
-            parent,
-            _tr(handler, "dialog.program.loaded.title"),
-            _tr(handler, "message.program.loaded", count=len(ops_data)),
+        handler._set_status_notice(
+            _tr(handler, "status.program.loaded", name=os.path.basename(file_path), count=len(ops_data))
         )
     except Exception as exc:
         QtWidgets.QMessageBox.critical(
@@ -395,137 +420,61 @@ def handle_load_program(handler) -> None:
 
 
 def handle_save_changes(handler) -> None:
+    """"Aenderungen speichern": das Programm in die verknuepfte .lse und -
+    falls verknuepft - den G-Code neu schreiben. Ohne verknuepfte .lse
+    fragt "Programm speichern" nach dem Ziel.
+
+    Vorlagen-Block 2026-09-29: Step-Vorlagen (.step.json) werden hier nie
+    geschrieben. Vorher (LES-047) schrieb diese Aktion jeden geaenderten
+    Step in "seine" verknuepfte Step-Datei zurueck bzw. forderte fuer jeden
+    unverknuepften Step einen Dateidialog - ein aus einer Vorlage geladener
+    und dann angepasster Step ueberschrieb so still die Vorlage."""
     if handler._runtime.saving_changes:
         return
     handler._runtime.saving_changes = True
-    saved_steps = 0
-    saved_program = False
     try:
         parent = handler.root_widget or handler._find_root_widget()
         settings = QtCore.QSettings()
         handler._update_selected_operation(force=True)
-        handler._log(
-            f"[LatheEasyStep] save_changes start: ops={len(handler.model.operations)} "
-            f"program_path={handler._current_program_path!r} gcode_path={handler._current_gcode_path!r}",
-            level="info",
-        )
-
-        saved_steps = 0
-        linked_steps = 0
-        # SICHERHEITSFUND 2026-09-13 (Nutzerbericht): ein geaenderter Step
-        # OHNE verknuepfte Step-Datei wurde hier bisher stillschweigend
-        # uebersprungen - die urspruengliche, individuell gespeicherte
-        # Step-Datei blieb unveraendert, ohne dass die Zusammenfassung am
-        # Ende das erkennbar machte. Nutzerentscheidung: jeder Step MUSS mit
-        # einer Datei verknuepft sein (Zwang wie bei "Programm speichern" -
-        # anlegen ODER eine bestehende laden -, geloest erst durch Loeschen
-        # des Steps im Panel). "Aenderungen speichern" fordert eine fehlende
-        # Verknuepfung deshalb jetzt genauso ein wie "Programm speichern"
-        # (`_ensure_step_file_link()`), statt sie nur stillschweigend zu
-        # ignorieren. Bricht der Nutzer den Dialog ab, bleibt der Step
-        # unverknuepft und wird weiterhin uebersprungen, aber explizit
-        # gezaehlt/gewarnt statt still.
-        unlinked_dirty_steps = 0
-        dirty_step_indices = sorted(int(idx) for idx in handler._dirty.operation_indices if int(idx) >= 0)
-        for idx in dirty_step_indices:
-            if idx >= len(handler.model.operations):
-                continue
-            op = handler.model.operations[idx]
-            if op.op_type == OpType.PROGRAM_HEADER:
-                continue
-            step_path = handler._step_file_path(op)
-            if not step_path:
-                if handler._ensure_step_file_link(op, index_hint=idx, parent=parent, settings=settings):
-                    step_path = handler._step_file_path(op)
-            handler._log(
-                f"[LatheEasyStep] save_changes op#{idx+1} type={op.op_type} step_path={step_path!r}",
-                level="info",
-            )
-            if not step_path:
-                unlinked_dirty_steps += 1
-                continue
-            linked_steps += 1
-            data = handler._operation_to_step_data(op)
-            data["version"] = CURRENT_FORMAT_VERSION
-            atomic_write_json(step_path, data)
-            handler._remember_dialog_path(
-                settings,
-                step_path,
-                "LatheEasyStep/StepLastDir",
-                "LatheEasyStep/LastDialogDir",
-            )
-            saved_steps += 1
-
-        saved_program = False
         program_path = handler._normalized_file_path(handler._current_program_path)
-        if program_path and handler._dirty.program_dirty:
-            handler._write_program_file(program_path)
-            handler._remember_dialog_path(
-                settings,
-                program_path,
-                "LatheEasyStep/ProgramLastDir",
-                "LatheEasyStep/LastDialogDir",
-            )
-            saved_program = True
-        else:
-            handler._log("[LatheEasyStep] save_changes: no linked or dirty program file", level="info")
-
-        saved_gcode = False
+        if not program_path:
+            handle_save_program(handler)
+            return
+        handler._write_program_file(program_path)
+        handler._remember_dialog_path(
+            settings,
+            program_path,
+            "LatheEasyStep/ProgramLastDir",
+            "LatheEasyStep/LastDialogDir",
+        )
+        handler._clear_dirty_state()
+        notice = _tr(handler, "status.changes.saved", name=os.path.basename(program_path))
         gcode_path = handler._normalized_file_path(handler._current_gcode_path)
-        if gcode_path and (bool(dirty_step_indices) or handler._dirty.program_dirty):
-            handler._write_gcode_file(gcode_path)
+        if gcode_path:
+            try:
+                handler._write_gcode_file(gcode_path)
+            except GcodeGenerationCancelled:
+                # Programm ist gespeichert; die vorhandene G-Code-Datei bleibt unveraendert.
+                handler._set_status_notice(_tr(
+                    handler, "status.changes.saved_gcode_not_updated",
+                    name=os.path.basename(program_path), gcode=os.path.basename(gcode_path)))
+                return
             handler._remember_dialog_path(
                 settings,
                 gcode_path,
                 "LatheEasyStep/GcodeLastDir",
                 "LatheEasyStep/LastDialogDir",
             )
-            saved_gcode = True
-        else:
-            handler._log("[LatheEasyStep] save_changes: no linked or dirty gcode file", level="info")
-
-        if not saved_steps and not saved_program and not saved_gcode:
-            handler._log("[LatheEasyStep] save_changes: nothing linked to save", level="warning")
-            QtWidgets.QMessageBox.information(
-                parent,
-                _tr(handler, "dialog.changes.save.title"),
-                _tr(handler, "message.changes.nothing_linked"),
+            notice = _tr(
+                handler, "status.changes.saved_with_gcode",
+                name=os.path.basename(program_path), gcode=os.path.basename(gcode_path),
             )
-            return
-
-        messages = []
-        if dirty_step_indices:
-            messages.append(_tr(handler, "message.changes.steps_updated", count=saved_steps))
-        else:
-            messages.append(_tr(handler, "message.changes.steps_unchanged"))
-        messages.append(_tr(handler, "message.changes.program_updated") if saved_program else _tr(handler, "message.changes.program_unchanged"))
-        messages.append(_tr(handler, "message.changes.gcode_updated") if saved_gcode else _tr(handler, "message.changes.gcode_unchanged"))
-        if saved_program and not linked_steps:
-            messages.append(_tr(handler, "message.changes.steps_embedded_in_program"))
-        if unlinked_dirty_steps:
-            messages.append(_tr(handler, "message.changes.steps_missing_link", count=unlinked_dirty_steps))
-        handler._log(
-            f"[LatheEasyStep] save_changes done: linked_steps={linked_steps} steps={saved_steps} "
-            f"unlinked_dirty_steps={unlinked_dirty_steps} program={saved_program} gcode={saved_gcode}",
-            level="info",
-        )
-        QtWidgets.QMessageBox.information(
-            parent,
-            _tr(handler, "dialog.changes.save.title"),
-            "\n".join(messages),
-        )
-        try:
-            if saved_program or (linked_steps == len(dirty_step_indices) and not handler._dirty.program_dirty):
-                handler._clear_dirty_state()
-        except Exception:
-            pass
+        handler._set_status_notice(notice)
     except Exception as exc:
         QtWidgets.QMessageBox.critical(
             handler.root_widget or None,
             _tr(handler, "dialog.changes.save.title"),
-            format_user_error(handler, exc, fallback_title=_tr(handler, "message.changes.save_failed"))
-            + "\n" + _tr(handler, "message.changes.steps_updated", count=saved_steps)
-            + ("\n" + _tr(handler, "message.changes.program_updated") if saved_program else ""),
+            format_user_error(handler, exc, fallback_title=_tr(handler, "message.changes.save_failed")),
         )
     finally:
         handler._runtime.saving_changes = False

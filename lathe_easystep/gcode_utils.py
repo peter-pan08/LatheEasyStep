@@ -136,16 +136,34 @@ def resolve_enum_index(value: object, mapping: Dict[str, int], default: int = 0)
         return default
 
 
+# Bezug der inkrementellen Rueckzugsebenen (Programmkopf). Z bezieht sich bei
+# Innen- UND Aussenbearbeitung auf ZA (vordere, zugaengliche Seite) - nie auf
+# ZI, das beim Innenbohren am Futter liegt.
+RETRACT_PLANE_REFERENCE = {"xra": "xa", "xri": "xi", "zra": "za", "zri": "za"}
+
+
+def resolve_retract_plane(settings: Dict[str, object] | None, key: str, *,
+                          missing_reference: float | None = None) -> float | None:
+    """XRA/XRI/ZRA/ZRI als geometrische Rueckzugsebene (2026-10-05, einzige
+    Aufloesung fuer Anfahrt, Abspanen, Rueckzuege, Pruefungen und Vorschau):
+    absolut der eingetragene Wert, inkrementell Bezug + Wert (XA, XI bzw. ZA;
+    X im Durchmesser wie eingetragen, vorzeichenbehaftet). Nie relativ zur
+    jeweils aktuellen Werkzeugposition. Fehlt der Bezug, gilt
+    `missing_reference` (None: keine Ebene)."""
+    settings = settings or {}
+    value = float_or_none(settings.get(key))
+    if value is None:
+        return None
+    if bool(settings.get(f"{key}_absolute", False)):
+        return value
+    reference = float_or_none(settings.get(RETRACT_PLANE_REFERENCE[key]))
+    if reference is None:
+        reference = missing_reference
+    return None if reference is None else reference + value
+
+
 def resolve_internal_safe_x(settings: Dict[str, object]) -> float | None:
-    xri = float_or_none(settings.get("xri"))
-    if xri is None:
-        return None
-    if bool(settings.get("xri_absolute", False)):
-        return xri
-    xi = float_or_none(settings.get("xi"))
-    if xi is None:
-        return None
-    return xi + xri
+    return resolve_retract_plane(settings, "xri")
 
 
 def validate_internal_x_limit(settings: Dict[str, object], x_values: List[object], *, op_label: str) -> float:
@@ -187,7 +205,34 @@ def validate_internal_material_clearance(
     if xi is not None and xi > 1e-9 and safe_x <= xi + 1e-6:
         return  # XI deckt die gesamte Werkstuecklaenge ab.
 
+    # Materialstand (2026-10-05): alle erfassten Bohrungen (mit Spitze) und
+    # vorherigen Innen-Schnitte - nicht nur die letzte Bohrung. Weist er XRI
+    # ueber den ganzen Z-Bereich als frei nach (z. B. Stufenbohrung: tiefer
+    # kleiner Bohrer, danach groesserer flacher), ist die Ebene frei; sonst
+    # gilt die bisherige Bohrungsregel mit ihrer Meldung.
+    if z_values and (settings.get("_roughed_material") or {}):
+        from .gcode_roughing import proven_internal_rough_start_x
+        proven = proven_internal_rough_start_x(settings, (min(z_values), max(z_values)), max(xi or 0.0, 0.0))
+        if safe_x <= proven + 1e-6:
+            return
+        # Spanend ausdrehen (2026-10-07): besteht ueber den ganzen Z-Bereich
+        # eine nachgewiesene Oeffnung (z. B. Bohrung mit Spitzenkegel, im Kegel
+        # enger als XRI), entfernt die Innenbearbeitung den Rest spanend - die
+        # Baender beginnen an dieser Oeffnung. Eilgaenge laufen nur durch
+        # Freies (Rueckzug im eigenen Schnittkanal, Anfahrt auf XRI nur bis zur
+        # freien Tiefe; geprueft von `internal_motion_through_material`).
+        # Ohne Oeffnung (Vollmaterial hinter einer zu kurzen Bohrung) gilt
+        # weiter die Bohrungsregel unten.
+        if proven > 1e-6:
+            return
+
     if drilled_diameter is not None and drilled_diameter > 1e-9 and safe_x <= drilled_diameter + 1e-6:
+        # Bohrtiefe = Spitze (2026-10-05): bei Ø safe_x ist die Bohrung nur bis
+        # zur Kegelflaeche der Spitze frei - zwischen Spitzenansatz (voller Ø)
+        # und Spitze linear.
+        full_depth = float_or_none(settings.get("_last_drill_full_depth"))
+        if drilled_depth is not None and full_depth is not None and full_depth > drilled_depth:
+            drilled_depth = drilled_depth + (full_depth - drilled_depth) * min(1.0, max(0.0, safe_x / drilled_diameter))
         if drilled_depth is None or deepest_z is None or deepest_z >= drilled_depth - 1e-6:
             return
         raise ValueError(
@@ -208,6 +253,27 @@ def validate_internal_material_clearance(
         )
     # Weder XI noch eine vorangehende Bohrung bekannt - keine gesicherte
     # Aussage moeglich, bewusst kein Fehler.
+
+
+class LocalizedValueError(ValueError):
+    """Generator-Ablehnung mit `.lng`-Schluessel statt sichtbarem Text
+    (LES-056, ID-only). `str()` ist nur technisch (Schluessel + Werte) fuer
+    Logs/Tests; die Anzeige uebersetzt `ui_messages.format_user_error()`."""
+
+    def __init__(self, key: str, **params: object):
+        self.key = key
+        self.params = {name: (f"{value:.3f}" if isinstance(value, float) else value) for name, value in params.items()}
+        super().__init__(key + " " + " ".join(f"{name}={value}" for name, value in sorted(self.params.items())))
+
+
+def localized_cause(exc: BaseException | None) -> "LocalizedValueError | None":
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, LocalizedValueError):
+            return exc
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return None
 
 
 def require_tool(params: Dict[str, object], op_label: str) -> int:
@@ -295,6 +361,10 @@ def sanitize_gcode_text(text: str) -> str:
         # ein bedeutungsloses "?" ersetzt - z. B. wurde ein gespeicherter
         # Planen-Kommentar "Z 0.0->0.0" (Pfeil) im G-Code zu "Z 0.0?0.0".
         "→": "->",
+        # Durchmesserzeichen (Meldungen zu Hinterschnitten, 2026-10-01): wie
+        # die uebrigen G-Code-Kommentare "D" statt "?".
+        "Ø": "D",
+        "ø": "D",
     }
     for src, repl in translit.items():
         text = text.replace(src, repl)

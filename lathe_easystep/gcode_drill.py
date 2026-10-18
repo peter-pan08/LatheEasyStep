@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Callable, Dict, List
 
 from .gcode_safety import _motion_state
-from .gcode_utils import gcode_comment
+from .gcode_utils import LocalizedValueError, gcode_comment
 from .model import Operation
 from .numeric import finite_float, whole_number, validate_finite_data
 
@@ -16,6 +16,36 @@ DRILL_MODE_MAP: Dict[int, str] = {
     3: "G73",  # Chip breaking drilling (partial retract)
     4: "G84",  # Tapping
 }
+
+
+def _require_core_hole(settings: Dict[str, object], tap_end_z: float) -> None:
+    """Gewindebohren (G84) braucht ein Kernloch (2026-10-05). Eindeutig
+    pruefbar ist nur: ist der Materialstand bekannt (XI oder erfasste
+    Bohrungen/Innen-Schnitte), muss auf der Achse bis zur Gewindebohrtiefe
+    (Ende des Gewindebohrers, wie G84 Z) ueberall eine Oeffnung nachgewiesen
+    sein - bei einer Bohrung bis oberhalb ihrer Spitze. Der noetige
+    Kernloch-Ø haengt vom Gewinde ab, das der Bohr-Step nicht kennt; ohne
+    jeden Nachweis (kein XI, keine Bohrung) keine Aussage."""
+    from .gcode_roughing import proven_internal_rough_start_x
+    from .gcode_utils import float_or_none
+    xi = max(float_or_none(settings.get("xi")) or 0.0, 0.0)
+    known = xi > 0.0 or any(len(key) > 1 and not key[1] for key in (settings.get("_roughed_material") or {}))
+    za = float_or_none(settings.get("za"))
+    if not known or za is None or tap_end_z >= za:
+        return
+    if proven_internal_rough_start_x(settings, (tap_end_z, za), xi) <= 1e-6:
+        raise LocalizedValueError("message.drill.tap_without_core_hole", depth=tap_end_z)
+
+
+def resolve_drill_mode(params: Dict[str, object]) -> str:
+    """G-Code des Bohrzyklus aus dem Step (ID-String oder Combo-Index)."""
+    mode_raw_value = params.get("mode", "G81")
+    if isinstance(mode_raw_value, str) and mode_raw_value.strip().upper() in DRILL_MODE_MAP.values():
+        return mode_raw_value.strip().upper()
+    mode_idx = whole_number(mode_raw_value, "DRILL mode")
+    if mode_idx not in DRILL_MODE_MAP:
+        raise ValueError("DRILL: unbekannter Bohrmodus.")
+    return DRILL_MODE_MAP[mode_idx]
 
 
 def generate_drill_gcode(
@@ -39,16 +69,23 @@ def generate_drill_gcode(
     require_tool(p, "DRILL")
     lang = settings.get("lang")
 
-    mode_raw_value = p.get("mode", "G81")
-    if isinstance(mode_raw_value, str) and mode_raw_value.strip().upper() in DRILL_MODE_MAP.values():
-        # ID-only-Combo liefert die G-Code-ID direkt (z. B. 'g83'), unabhaengig von Gross-/Kleinschreibung.
-        mode = mode_raw_value.strip().upper()
-    else:
-        mode_idx = whole_number(mode_raw_value, "DRILL mode")
-        if mode_idx not in DRILL_MODE_MAP:
-            raise ValueError("DRILL: unbekannter Bohrmodus.")
-        mode = DRILL_MODE_MAP[mode_idx]
+    # ID-only-Combo liefert die G-Code-ID direkt (z. B. 'g83'), unabhaengig von Gross-/Kleinschreibung.
+    mode = resolve_drill_mode(p)
 
+    if mode != "G84":
+        # Sicherheitsblock 2026-10-04: der Bohrdurchmesser des Steps geht in
+        # den Materialstand ein (F5) - spaetere Innen-Steps (Gewindestart,
+        # Innen-Konturende) gelten danach als frei. Ist der Werkzeugdurchmesser
+        # aus der Werkzeugtabelle bekannt und weicht ab, entstuende bei einem
+        # zu gross eingetragenen Step-Durchmesser ein Eilgang ins Material.
+        from .jaw_limit import tool_nose
+        tool_radius, _ = tool_nose(settings, get_tool_number(p))
+        step_diameter = float(p.get("diameter") or 0.0)
+        if tool_radius > 1e-9 and step_diameter > 0.0 and abs(2.0 * tool_radius - step_diameter) > 0.01:
+            raise LocalizedValueError("message.drill.diameter_differs", tool=get_tool_number(p),
+                                      tool_diameter=2.0 * tool_radius, diameter=step_diameter)
+    if mode == "G84":
+        _require_core_hole(settings, finite_float(path[-1][1], "DRILL depth_z"))
     if mode == "G82":
         require(p, ["dwell"], "DRILL G82")
     elif mode in ["G83", "G73"]:
@@ -81,7 +118,9 @@ def generate_drill_gcode(
     )
     emit_coolant(lines, op.params.get("coolant_mode", op.params.get("coolant", False)))
     if retract < safe_z:
-        lines.append(f"(WARN: retract ({retract:.3f}) < safe_z ({safe_z:.3f}); verwende safe_z)")
+        lines.append(
+            f"(WARN: {gcode_comment('gcode.comment.retract_below_safe_z', lang, retract=f'{retract:.3f}', safe_z=f'{safe_z:.3f}')})"
+        )
         retract = safe_z
 
     lines.append(f"({gcode_comment('gcode.comment.approach_before_cycle', lang)})")

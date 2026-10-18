@@ -7,15 +7,20 @@ from qtpy import QtCore, QtWidgets
 def handle_global_change(handler, *args, **kwargs):
     sender_name = ""
     try:
-        sender_fn = getattr(handler, "sender", None)
-        sender = sender_fn() if callable(sender_fn) else None
+        sender = getattr(handler, "_global_change_sender", None)
+        if sender is None:
+            sender_fn = getattr(handler, "sender", None)
+            sender = sender_fn() if callable(sender_fn) else None
         sender_name = sender.objectName() if sender is not None and hasattr(sender, "objectName") else ""
     except Exception:
         sender_name = ""
     if sender_name == "program_machine_profile":
         handler._apply_machine_profile_preset()
     handler._apply_unit_suffix()
-    handler._apply_chuck_safety_preset()
+    if sender_name not in ("program_chuck_x_min", "program_chuck_x_max", "program_chuck_z_limit"):
+        # Manuelle Sperrzonen-Eingabe nicht sofort vom Futter-Preset
+        # ueberschreiben lassen.
+        handler._apply_chuck_safety_preset()
     handler._update_program_visibility()
     handler._update_retract_visibility()
     handler._update_subspindle_visibility()
@@ -109,6 +114,19 @@ def chuck_size_mm(handler) -> int:
         return 0
 
 
+def _write_chuck_zone(handler, widgets, values) -> None:
+    handler._applying_chuck_preset = True
+    try:
+        for widget, value in zip(widgets, values):
+            try:
+                widget.blockSignals(True)
+                widget.setValue(float(value))
+            finally:
+                widget.blockSignals(False)
+    finally:
+        handler._applying_chuck_preset = False
+
+
 def apply_chuck_safety_preset(handler) -> None:
     if getattr(handler, "_applying_chuck_preset", False):
         return
@@ -116,8 +134,20 @@ def apply_chuck_safety_preset(handler) -> None:
     x_min_w = getattr(handler, "program_chuck_x_min", None)
     x_max_w = getattr(handler, "program_chuck_x_max", None)
     z_lim_w = getattr(handler, "program_chuck_z_limit", None)
-    sc_w = getattr(handler, "program_sc", None)
-    if x_min_w is None or x_max_w is None or z_lim_w is None or size_mm <= 0:
+    if x_min_w is None or x_max_w is None or z_lim_w is None:
+        return
+    previous_size = getattr(handler, "_last_chuck_size_mm", None)
+    handler._last_chuck_size_mm = size_mm
+    if size_mm <= 0:
+        # Bedienfehler-Block 2026-10-05: beim Wechsel Futter -> "Kein Futter"
+        # blieben die Sperrwerte des vorherigen Futters stehen. Mit Futter
+        # schreibt die Vorgabe diese drei Felder bei jeder Programmkopf-
+        # Aenderung neu - sie stammen dann aus dem Preset und werden auf den
+        # Zustand "kein Futter" (0/0/0, siehe validate_chuck_segment)
+        # zurueckgesetzt. Eine bei "Kein Futter" von Hand eingetragene Zone
+        # (kein Wechsel) bleibt stehen.
+        if previous_size is not None and previous_size > 0:
+            _write_chuck_zone(handler, (x_min_w, x_max_w, z_lim_w), (0.0, 0.0, 0.0))
         return
     preset = handler.CHUCK_PRESETS.get(size_mm)
     if not preset:
@@ -145,40 +175,33 @@ def apply_chuck_safety_preset(handler) -> None:
         profile_idx = 0
     profile_mod = handler.CHUCK_PROFILE_MODIFIERS.get(profile_idx, handler.CHUCK_PROFILE_MODIFIERS[0])
     jaw_band = float(preset["jaw_band"]) * float(profile_mod.get("jaw_band_mul", 1.0))
-    sc_default = max(0.2, float(preset["sc"]) + float(profile_mod.get("sc_add", 0.0)))
+    # Sicherheitsrand um Futter/Backen (nur fuer die Sperrzone). Das ist nicht
+    # der Sicherheitsabstand SC des Programmkopfs (Eilgang-Abstand zum
+    # Werkstueck); das SC-Feld wird hier bewusst nicht mehr gesetzt.
+    jaw_clearance = max(0.2, float(preset["jaw_clearance"]) + float(profile_mod.get("jaw_clearance_add", 0.0)))
     jaw_depth_z = float(preset["jaw_depth_z"]) * float(profile_mod.get("jaw_depth_mul", 1.0))
     if grip_idx == 0:
         x_min = max(float(xa) - 2.0 * jaw_band, 0.0)
-        x_max = float(size_mm) + 2.0 * sc_default
+        x_max = float(size_mm) + 2.0 * jaw_clearance
     else:
         if part_type_idx == 1 and float(xi) > 0.0:
             x_min = 0.0
-            x_max = max(float(xi) + 2.0 * jaw_band + 2.0 * sc_default, 2.0 * sc_default)
+            x_max = max(float(xi) + 2.0 * jaw_band + 2.0 * jaw_clearance, 2.0 * jaw_clearance)
         else:
             x_min = 0.0
-            x_max = max(float(size_mm) * 0.6, 2.0 * sc_default)
-    z_limit = float(zb) - jaw_depth_z - sc_default
-    handler._applying_chuck_preset = True
-    try:
-        for w, val in ((x_min_w, x_min), (x_max_w, x_max), (z_lim_w, z_limit)):
-            try:
-                w.blockSignals(True)
-                w.setValue(float(val))
-            finally:
-                w.blockSignals(False)
-        if sc_w is not None:
-            try:
-                curr_sc = float(sc_w.value())
-            except Exception:
-                curr_sc = 0.0
-            if curr_sc <= 0.0:
-                try:
-                    sc_w.blockSignals(True)
-                    sc_w.setValue(sc_default)
-                finally:
-                    sc_w.blockSignals(False)
-    finally:
-        handler._applying_chuck_preset = False
+            x_max = max(float(size_mm) * 0.6, 2.0 * jaw_clearance)
+    if abs(float(zb)) > 1e-9:
+        # F7 (Praxis-Audit 2026-10-02, Definition des Anwenders): ZB ist der
+        # Beginn der Spannbacken. Die Sperrzone beginnt dort, erweitert um den
+        # Sicherheitsrand der Backen zur Werkstueckseite - wie radial ueber
+        # den Futterdurchmesser hinaus. Bisher ZB - Backentiefe - Rand: die
+        # Zone begann erst hinter den Backen.
+        z_limit = float(zb) + jaw_clearance
+    else:
+        # ZB 0 = nicht gesetzt (Vorgabe des Feldes): keine Backenlage bekannt,
+        # bisherige Schaetzung ab Z0 unveraendert.
+        z_limit = float(zb) - jaw_depth_z - jaw_clearance
+    _write_chuck_zone(handler, (x_min_w, x_max_w, z_lim_w), (x_min, x_max, z_limit))
 
 
 def apply_unit_suffix(handler):

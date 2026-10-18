@@ -70,6 +70,7 @@ def apply_program_header_to_handler(
     set_combo(getattr(handler, "program_chuck_grip_mode", None), header.get("chuck_grip_mode"))
     set_combo(getattr(handler, "program_chuck_profile", None), header.get("chuck_profile"))
     set_combo(getattr(handler, "program_spindle_mode", None), header.get("spindle_mode"))
+    set_combo(getattr(handler, "program_toolchange_position_mode", None), header.get("toolchange_position_mode"))
     set_combo(getattr(handler, "program_park_mode", None), header.get("park_mode"))
     toolchange_coords = header.get("toolchange_coords")
     if toolchange_coords is None:
@@ -122,6 +123,13 @@ def apply_program_header_to_handler(
         handler.program_name.blockSignals(False)
 
     handler._apply_unit_suffix()
+    # Ausgangspunkt fuer den Futterwechsel (Bedienfehler-Block 2026-10-05):
+    # die geladenen Sperrwerte gehoeren zum geladenen Futter; erst ein
+    # spaeterer Wechsel auf "Kein Futter" setzt sie zurueck.
+    try:
+        handler._last_chuck_size_mm = handler._chuck_size_mm()
+    except Exception:
+        handler._last_chuck_size_mm = None
     if apply_chuck_preset_if_missing and (
         header.get("chuck_no_go_x_min") is None
         or header.get("chuck_no_go_x_max") is None
@@ -164,3 +172,24 @@ def sync_form_to_operation(handler, idx: int) -> None:
     description = handler._describe_operation(op, idx + 1)
     StepListView(handler).set_item_text(idx, description)
     update_auto_comment(op, description)
+    # Anwenderpruefung 2026-09-29: die Uebernahme aus dem Formular markierte
+    # nie "ungespeichert" - eine echte Aenderung an einem geladenen Step
+    # zeigte "Keine offenen Aenderungen" und entging dem Beenden-Schutz.
+    # Nur inhaltliche Aenderungen zaehlen; abgeleitete/interne Schluessel
+    # (Kommentar, `_...`, Quellkontur) nicht.
+    if _content(previous_params) != _content(op.params):
+        try:
+            if op.op_type == OpType.PROGRAM_HEADER:
+                handler._mark_dirty(program=True)
+            else:
+                handler._mark_dirty(operation_index=idx)
+        except Exception:
+            pass
+
+
+def _content(params: Dict[str, object]) -> Dict[str, object]:
+    return {
+        key: value
+        for key, value in (params or {}).items()
+        if not (isinstance(key, str) and (key.startswith("_") or key in ("comment", "source_path")))
+    }

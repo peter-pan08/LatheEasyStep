@@ -6,6 +6,7 @@ from .ui_contour import RELIEF_NORMS, RELIEF_THREAD_SIZES
 from .model import OpType, Operation
 from .ui_visibility import update_thread_relief_visibility
 from .ui_helpers import current_language as _lang, populate_combo as _populate_combo
+from .translations import TRANSLATIONS
 
 
 CONTOUR_EDGE_OPTIONS = [
@@ -13,6 +14,8 @@ CONTOUR_EDGE_OPTIONS = [
     ("chamfer", "combo.contour_edge_type.chamfer"),
     ("radius", "combo.contour_edge_type.radius"),
 ]
+# Nur in Zeilen, die eine Fase aus einem Programm vor Format 5 tragen (bleibt erhalten, bis der Anwender umstellt)
+CONTOUR_EDGE_OPTIONS_LEGACY = CONTOUR_EDGE_OPTIONS + [("chamfer_legacy", "combo.contour_edge_type.chamfer_legacy")]
 CONTOUR_ARC_OPTIONS = [
     ("auto", "runtime.contour.arc.auto"),
     ("outer", "runtime.contour.arc.outer"),
@@ -57,6 +60,15 @@ def load_operation_params_to_form(handler, op: Operation) -> None:
             widget.setCurrentIndex(idx if idx >= 0 else 0)
             widget.blockSignals(False)
             continue
+        if key == "preclear_depth" and key not in op.params:
+            # Vorraeumen (2026-10-01): Steps ohne diesen Wert (vorher erstellt)
+            # zeigen ausdruecklich 0 = "nicht gesetzt" - nicht den Wert des
+            # zuvor angezeigten Steps. Der Generator lehnt 0 mit Grund ab,
+            # sobald vorgeraeumt werden muss.
+            widget.blockSignals(True)
+            widget.setValue(0.0)
+            widget.blockSignals(False)
+            continue
         if key not in op.params:
             continue
         widget.blockSignals(True)
@@ -89,6 +101,22 @@ def load_operation_params_to_form(handler, op: Operation) -> None:
                     data_idx = widget.findData(val)
                 except Exception:
                     data_idx = -1
+                if data_idx < 0:
+                    # Funktionsaudit 2026-09-29: Werkzeug nicht in der geladenen
+                    # Tabelle (z. B. Programm mit anderer tool.tbl) - vorher
+                    # sprang die Combo auf "0"; beim naechsten Abgleich bekam
+                    # der Step still Werkzeug 0. Die Nummer bleibt als eigener,
+                    # gekennzeichneter Eintrag erhalten.
+                    try:
+                        tool_no = int(float(val))
+                    except (TypeError, ValueError):
+                        tool_no = 0
+                    if tool_no > 0:
+                        widget.addItem(
+                            TRANSLATIONS.tr("runtime.tool.combo.missing", _lang(handler)).format(tool=tool_no),
+                            tool_no,
+                        )
+                        data_idx = widget.count() - 1
                 widget.setCurrentIndex(data_idx if data_idx >= 0 else 0)
                 widget.blockSignals(False)
                 continue
@@ -181,6 +209,8 @@ def _load_contour_operation_to_form(handler, op: Operation) -> None:
             edge = (edge or "none").lower()
             if edge in ("chamfer", "fase"):
                 return "chamfer"
+            if edge == "chamfer_legacy":
+                return "chamfer_legacy"
             if edge == "radius":
                 return "radius"
             return "none"
@@ -220,7 +250,8 @@ def _load_contour_operation_to_form(handler, op: Operation) -> None:
             table.setItem(row, 2, make_item(z_val))
 
             edge_combo = QtWidgets.QComboBox()
-            _populate_combo(edge_combo, CONTOUR_EDGE_OPTIONS, lang, current_value=edge_data)
+            _populate_combo(edge_combo, CONTOUR_EDGE_OPTIONS_LEGACY if edge_data == "chamfer_legacy"
+                            else CONTOUR_EDGE_OPTIONS, lang, current_value=edge_data)
             edge_combo.currentIndexChanged.connect(handler._handle_contour_table_change)
             table.setCellWidget(row, 3, edge_combo)
 

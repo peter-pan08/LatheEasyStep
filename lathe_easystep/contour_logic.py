@@ -4,6 +4,7 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from .contour_features import primitive_to_points, segment_feature
+from .nc_arc import primitive_arc_problem
 from .presets import get_din_relief_preset
 
 
@@ -67,7 +68,57 @@ def thread_relief_spec(thread_params: Dict[str, object]) -> Dict[str, object] | 
         "thread_overlap": overlap,
         "entry_z": entry_z,
         "exit_z": exit_z,
+        "_pitch": float(preset.get("pitch", 0.0) or 0.0),
     }
+
+
+def thread_core_diameter(feature: Dict[str, object], thread_op: object) -> float | None:
+    """Kerndurchmesser des Gewindes (F4). Bei Innengewinde liegt die Kontur
+    (Bohrung) auf diesem Mass, nicht auf dem Nenndurchmesser. Metrisch ist
+    D1 = D - 1,0825*P (ISO-Norm, wie checks.py); die LES-Groesse
+    `thread_depth` ist die doppelte radiale Schnitttiefe (G76 K) und darf
+    nicht direkt halbiert werden. Trapezgewinde: D - 2*(0,5*P). None, wenn
+    unbekannt."""
+    params = getattr(thread_op, "params", None) or {}
+    try:
+        pitch = float(params.get("pitch", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if pitch <= 0.0:
+        return None
+    profile = "metric"
+    standard = params.get("standard")
+    if isinstance(standard, dict):
+        profile = str(standard.get("profile") or "metric").strip().lower()
+    # Kern-Ø aus der Norm; D1 = D - 1,0825*P (metrisch), D - P (Trapez radial).
+    core_depth = 1.082532 * pitch if profile != "tr" else 2.0 * 0.5 * pitch
+    try:
+        return float(feature["diameter"]) - core_depth
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+# ISO 965-1, Toleranzgrad 6 (6H): Toleranz des Kerndurchmessers von
+# Innengewinden je Steigung (mm) - wie checks.py._ISO965_TD1_GRADE6.
+_MINOR_TOL_6H = (
+    (0.5, 0.140), (0.6, 0.160), (0.7, 0.180), (0.75, 0.190), (0.8, 0.200), (1.0, 0.236),
+    (1.25, 0.265), (1.5, 0.300), (1.75, 0.335), (2.0, 0.375), (2.5, 0.450), (3.0, 0.500),
+    (3.5, 0.560), (4.0, 0.600), (4.5, 0.670), (5.0, 0.710), (5.5, 0.750), (6.0, 0.800),
+)
+
+
+def _minor_tol(pitch: float) -> float:
+    best = _MINOR_TOL_6H[0][1]
+    for step, tol in _MINOR_TOL_6H:
+        if pitch + 1e-9 >= step:
+            best = tol
+    return best
+
+
+# Kantenarten "Fase": seit Format 5 (2026-10-18) gleiche Schenkel in Werkstueckmass; `CHAMFER_LEGACY` ist die Fase
+# aus aelteren Programmen (Mass in Durchmesserkoordinaten), beim Laden migriert (storage._migrate_v4_to_v5).
+CHAMFER_KINDS = ("chamfer", "fase")
+CHAMFER_LEGACY = "chamfer_legacy"
 
 
 def normalize_arc_side(value: object | None) -> str:
@@ -84,18 +135,35 @@ def build_contour_path(params) -> list:
     return variants["finish_primitives"]
 
 
-def contour_supports_thread_relief(params: Dict[str, object], feature: Dict[str, object]) -> bool:
-    """Whether a contour has the complete cylindrical span required by feature."""
+def contour_supports_thread_relief(params: Dict[str, object], feature: Dict[str, object],
+                                   *, anchor: str = "nominal",
+                                   core_diameter: float | None = None) -> bool:
+    """Whether a contour has the complete cylindrical span required by feature.
+    anchor "nominal": Strecke auf dem Nenndurchmesser (aussen). "core": Strecke
+    auf dem Kerndurchmesser (innen, F4) - benoetigt core_diameter."""
+    probe_feature = dict(feature, _anchor=anchor)
+    if core_diameter is not None:
+        probe_feature["_core_diameter"] = core_diameter
     probe = dict(params or {})
-    probe["auto_thread_reliefs"] = [dict(feature)]
+    probe["auto_thread_reliefs"] = [probe_feature]
     variants = build_contour_variants(probe)
     return any(item.get("source") == "thread_auto" for item in variants["feature_primitives"])
 
 
-def select_thread_relief_for_contour(params: Dict[str, object], feature: Dict[str, object]) -> Dict[str, object] | None:
-    """Select the DIN long form, or its valid short form, for this contour."""
-    if contour_supports_thread_relief(params, feature):
-        return feature
+def select_thread_relief_for_contour(params: Dict[str, object], feature: Dict[str, object],
+                                     *, anchor: str = "nominal",
+                                     core_diameter: float | None = None) -> Dict[str, object] | None:
+    """Select the DIN long form, or its valid short form, for this contour.
+    Das Ergebnis traegt den Anker, damit build_contour_variants beim Splice
+    denselben verwendet. _source_feature_id verweist auf das Original (F4)."""
+    def _tagged(f: Dict[str, object]) -> Dict[str, object]:
+        tagged = dict(f, _anchor=anchor, _source_feature_id=id(feature))
+        if core_diameter is not None:
+            tagged["_core_diameter"] = core_diameter
+        return tagged
+
+    if contour_supports_thread_relief(params, feature, anchor=anchor, core_diameter=core_diameter):
+        return _tagged(feature)
     try:
         short_width = float(feature.get("short_width", 0.0) or 0.0)
         width = float(feature["width"])
@@ -106,15 +174,35 @@ def select_thread_relief_for_contour(params: Dict[str, object], feature: Dict[st
     if short_width <= 0.0 or short_width >= width - 1e-9:
         return None
     short_feature = dict(feature)
-    short_feature["_source_feature_id"] = id(feature)
     short_feature["width"] = short_width
     short_feature["bottom_width"] = float(feature.get("short_bottom_width", 0.0) or 0.0)
     short_feature["exit_z"] = entry_z + (1.0 if exit_z >= entry_z else -1.0) * short_width
     short_feature["variant"] = "short"
-    return short_feature if contour_supports_thread_relief(params, short_feature) else None
+    return _tagged(short_feature) if contour_supports_thread_relief(params, short_feature, anchor=anchor,
+                                                                    core_diameter=core_diameter) else None
 
 
-def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
+def thread_relief_for_contour(params: Dict[str, object], feature: Dict[str, object],
+                              thread_op: object) -> Dict[str, object] | None:
+    """Einzige Zuordnungsregel Gewindefreistich -> Kontur (2026-10-06) fuer
+    Erzeugung, Vorschau und Programmpruefung. Aussen liegt die Kontur auf dem
+    Nenn-Ø. Innen ist die Bohrung (Kern-Ø, F4) der Anker; eine Innenkontur
+    auf dem Nenn-Ø ist kein Anker - in ihr entstuende kein Gewindeprofil.
+    Bisher pruefte die Vorschau (und die Programmpruefung) innen gegen den
+    Nenn-Ø: sie zeigte dort einen Freistich, den die Erzeugung ablehnte."""
+    if not feature.get("internal"):
+        return select_thread_relief_for_contour(params, feature, anchor="nominal")
+    if contour_supports_thread_relief(params, feature, anchor="nominal"):
+        return None
+    return select_thread_relief_for_contour(params, feature, anchor="core",
+                                            core_diameter=thread_core_diameter(feature, thread_op))
+
+
+def contour_points(params) -> List[Tuple[float, float]]:
+    """Absolute Konturpunkte (X als Durchmesser, Z): Startpunkt und je Segment
+    der Endpunkt, mit absoluter/inkrementeller Eingabe und leeren Zellen
+    (= Wert des Vorgaengers) wie in der Konturerzeugung. Quelle fuer
+    build_contour_variants() und die grafische Punktbearbeitung."""
     if isinstance(params, dict):
         segments = params.get("segments") or []
     else:
@@ -196,6 +284,16 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
         pts.append((x, z))
         last_x, last_z = x, z
 
+    return pts
+
+
+def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
+    pts = contour_points(params)
+    if isinstance(params, dict):
+        segments = params.get("segments") or []
+    else:
+        segments = params or []
+
     if len(pts) < 2:
         # SICHERHEITSFUND 2026-09-20 (LES-052 Abschnitt 3): fruehere Version
         # gab hier eine blanke Liste zurueck, obwohl jeder andere Rueckgabepfad
@@ -250,6 +348,58 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
             "ccw": bool(ccw),
         })
 
+    # Kantenradien/Fasen (2026-10-17): Laengenbedarf je Ecke im RADIUSMASS (X/2, Z) auf ihren beiden Nachbarsegmenten.
+    # Beanspruchen zwei Kanten zusammen mehr als ein Segment hergibt, werden beide anteilig verkleinert (vorher nahm
+    # jede bis 99,9 % des Segments fuer sich - die Kontur lief zurueck). Jede Abweichung vom gewuenschten Radius steht
+    # in `edge_adjustments` (Generator: Hinweis oder Sperre je nach Materialseite), nie stillschweigend.
+    def _radial(p):
+        return (p[0] / 2.0, p[1])
+
+    def _corner_demand(i):
+        seg = segments[i - 1] if (i - 1) < len(segments) else {}
+        kind = (seg.get("edge") or "none").strip().lower()
+        size = float(seg.get("edge_size") or 0.0)
+        if size <= 1e-9 or not (1 <= i < len(pts) - 1):
+            return 0.0, 0.0
+        if kind in ("radius", "fillet"):
+            u1, l1 = _norm(_v(_radial(pts[i]), _radial(pts[i - 1])))
+            u2, l2 = _norm(_v(_radial(pts[i]), _radial(pts[i + 1])))
+            if l1 <= 1e-9 or l2 <= 1e-9:
+                return 0.0, 0.0
+            ang = math.acos(max(-1.0, min(1.0, _dot(u1, u2))))
+            if ang <= 1e-6 or abs(math.pi - ang) <= 1e-6:
+                return 0.0, 0.0
+            t = size / math.tan(ang / 2.0)
+            return t, t
+        if kind in CHAMFER_KINDS:
+            l1 = math.dist(_radial(pts[i - 1]), _radial(pts[i]))
+            l2 = math.dist(_radial(pts[i]), _radial(pts[i + 1]))
+            if l1 <= 1e-9 or l2 <= 1e-9:
+                return 0.0, 0.0
+            d = min(size, l1 * 0.999, l2 * 0.999)
+            return d, d
+        if kind == CHAMFER_LEGACY:
+            u1, l1 = _norm(_v(pts[i - 1], pts[i]))
+            u2, l2 = _norm(_v(pts[i], pts[i + 1]))
+            if l1 <= 1e-9 or l2 <= 1e-9:
+                return 0.0, 0.0
+            d = min(size, l1 * 0.999, l2 * 0.999)
+            return d * math.hypot(u1[0] / 2.0, u1[1]), d * math.hypot(u2[0] / 2.0, u2[1])
+        return 0.0, 0.0
+
+    demands = [_corner_demand(i) for i in range(len(pts))]
+    edge_factor = [1.0] * len(pts)
+    for j in range(1, len(pts) - 2):
+        need = demands[j][1] + demands[j + 1][0]
+        length_r = math.dist(_radial(pts[j]), _radial(pts[j + 1]))
+        # erst bei echter Ueberbelegung: passen beide genau (Bedarf = Laenge), treffen sich die Boegen im Segment wie
+        # bisher (jede Ecke bleibt einzeln unter 0,999 * Laenge)
+        if demands[j][1] > 0.0 and demands[j + 1][0] > 0.0 and need > length_r + 1e-12:
+            share = 0.999 * length_r / need
+            edge_factor[j] = min(edge_factor[j], share)
+            edge_factor[j + 1] = min(edge_factor[j + 1], share)
+    edge_adjustments: List[Dict[str, object]] = []
+
     for i in range(1, len(pts)):
         p_next = pts[i]
         seg_prim_start = len(prim)
@@ -269,22 +419,30 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
                     cosang = max(-1.0, min(1.0, _dot(u1, u2)))
                     ang = math.acos(cosang)
                     if ang > 1e-6 and abs(math.pi - ang) > 1e-6:
-                        r = edge_size
+                        r = edge_size * edge_factor[i]
                         tan_half = math.tan(ang / 2.0)
                         if tan_half <= 1e-9:
                             r = 0.0
-                        t = r * tan_half if r > 0.0 else 0.0
+                        # Tangentenlaenge r / tan(Winkel/2) (Winkel zwischen den Nachbarsegmenten). Bis 2026-10-17
+                        # r * tan(...): nur bei 90 Grad gleich - an Fasen/Kegeln fand die Mittelpunktsuche dann keinen
+                        # Kreis, der Radius fehlte stillschweigend; an Mikrosegmenten fing die grobe Toleranz einen
+                        # falschen Mittelpunkt ein (rs274 "Zero-radius arc").
+                        t = r / tan_half if r > 0.0 else 0.0
                         max_t = min(l1, l2) * 0.999
                         if t > max_t and tan_half > 1e-9:
-                            r = max_t / tan_half
+                            r = max_t * tan_half
                             t = max_t
+                        turn = _cross(_v(p0_r, p1_r), _v(p1_r, p2_r))
+                        adjustment = {"index": i - 1, "kind": "radius", "requested": edge_size, "applied": r,
+                                      "x": float(p1[0]), "z": float(p1[1]), "turn": turn, "angle": ang,
+                                      "max": min(l1, l2) * 0.999 * tan_half}
 
                         if r > 1e-9 and t > 1e-9:
                             pt1_r = (p1_r[0] + u1[0] * t, p1_r[1] + u1[1] * t)
                             pt2_r = (p1_r[0] + u2[0] * t, p1_r[1] + u2[1] * t)
                             n1 = _perp_ccw(u1)
                             n2 = _perp_ccw(u2)
-                            tol = max(0.01, r * 0.01)
+                            tol = max(1e-7, r * 1e-6)
                             candidates = []
                             for s1 in (1.0, -1.0):
                                 c1 = (pt1_r[0] + n1[0] * r * s1, pt1_r[1] + n1[1] * r * s1)
@@ -318,21 +476,59 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
                                 pt1_d = (pt1_r[0] * 2.0, pt1_r[1])
                                 pt2_d = (pt2_r[0] * 2.0, pt2_r[1])
                                 best_d = (best_r[0] * 2.0, best_r[1])
-                                _emit_line(cur, pt1_d)
                                 v1 = (pt1_r[0] - best_r[0], pt1_r[1] - best_r[1])
                                 v2 = (pt2_r[0] - best_r[0], pt2_r[1] - best_r[1])
                                 ccw = _cross(v1, v2) < 0.0
-                                _emit_arc(pt1_d, pt2_d, best_d, ccw)
-                                cur = pt2_d
-                                segment_prim_bounds.append((seg_prim_start, len(prim)))
-                                continue
+                                problem = primitive_arc_problem(pt1_d, pt2_d, best_d, ccw)
+                                if problem is None:
+                                    if r < edge_size - 1e-9:
+                                        edge_adjustments.append(dict(adjustment, reason="reduced"))
+                                    _emit_line(cur, pt1_d)
+                                    _emit_arc(pt1_d, pt2_d, best_d, ccw)
+                                    cur = pt2_d
+                                    segment_prim_bounds.append((seg_prim_start, len(prim)))
+                                    continue
+                                # Nach Ausgaberundung kein gueltiger Bogen: scharfe Ecke (unten), gemeldet
+                                edge_adjustments.append(dict(adjustment, applied=0.0, reason="not_representable",
+                                                             arc_radius=r, arc_problem=problem[0]))
+                            else:
+                                edge_adjustments.append(dict(adjustment, applied=0.0, reason="no_centre"))
+                        else:
+                            edge_adjustments.append(dict(adjustment, applied=0.0, reason="not_representable",
+                                                         arc_radius=r, arc_problem="zero_radius"))
 
-            elif edge_kind in ("chamfer", "fase") and edge_size > 1e-9:
+            elif edge_kind in CHAMFER_KINDS and edge_size > 1e-9:
+                # Fase (seit 2026-10-18, Format 5): gleiche Schenkel `edge_size` in Werkstueckmass (Radius, Z) auf beiden
+                # Nachbarsegmenten - an einer 90-Grad-Ecke 1 x 45 Grad: 1 mm radial (X-Durchmesser 2 mm), 1 mm axial.
+                p0, p1, p2 = pts[i - 1], pts[i], pts[i + 1]
+                u1, l1 = _norm(_v(_radial(p0), _radial(p1)))
+                u2, l2 = _norm(_v(_radial(p1), _radial(p2)))
+                if l1 > 1e-9 and l2 > 1e-9:
+                    d = min(edge_size, l1 * 0.999, l2 * 0.999) * edge_factor[i]
+                    pc1 = ((p1[0] / 2.0 - u1[0] * d) * 2.0, p1[1] - u1[1] * d)
+                    pc2 = ((p1[0] / 2.0 + u2[0] * d) * 2.0, p1[1] + u2[1] * d)
+                    if d < edge_size - 1e-9:
+                        # turn wie bei Radien (Generator: Kante oder Kehle); max = groesster Schenkel allein
+                        edge_adjustments.append({"index": i - 1, "kind": "chamfer", "requested": edge_size,
+                                                 "applied": d, "x": float(p1[0]), "z": float(p1[1]),
+                                                 "reason": "reduced", "max": min(l1, l2) * 0.999,
+                                                 "turn": _cross(_v(_radial(p0), _radial(p1)),
+                                                                _v(_radial(p1), _radial(p2)))})
+                    _emit_line(cur, pc1)
+                    _emit_line(pc1, pc2)
+                    cur = pc2
+                    segment_prim_bounds.append((seg_prim_start, len(prim)))
+                    continue
+
+            elif edge_kind == CHAMFER_LEGACY and edge_size > 1e-9:
+                # Fase aus Programmen vor Format 5 (bis 0.9.0/2026-10-17): Mass entlang der Segmente in Durchmesser-
+                # koordinaten - an der Stirn "1" = 0,5 mm radial x 1 mm axial. Unveraendert, damit alte Programme
+                # dieselbe Geometrie behalten; in der Oberflaeche als eigene Kantenart sichtbar.
                 p0, p1, p2 = pts[i - 1], pts[i], pts[i + 1]
                 u1, l1 = _norm(_v(p0, p1))
                 u2, l2 = _norm(_v(p1, p2))
                 if l1 > 1e-9 and l2 > 1e-9:
-                    d = min(edge_size, l1 * 0.999, l2 * 0.999)
+                    d = min(edge_size, l1 * 0.999, l2 * 0.999) * edge_factor[i]
                     pc1 = (p1[0] - u1[0] * d, p1[1] - u1[1] * d)
                     pc2 = (p1[0] + u2[0] * d, p1[1] + u2[1] * d)
                     _emit_line(cur, pc1)
@@ -364,12 +560,18 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
             anchor_mode = "end"
         relief_specs.append((idx, anchor_mode, feature))
 
+    manual_reliefs: List[List[Dict[str, object]]] = []
     for idx, anchor_mode, feature in sorted(relief_specs, key=lambda item: item[0], reverse=True):
         p_prev = pts[idx]
         p_anchor = pts[idx + 1] if idx + 1 < len(pts) else pts[idx]
         relief = _build_relief_primitives(p_prev, p_anchor, feature, prepend=(anchor_mode == "start"))
         if not relief:
             continue
+        # Manuell am Segment definierter Freistich (Rechteck mit radialen
+        # Waenden) - wird als Einstich gestochen, nicht als Kontur gefahren.
+        for primitive in relief:
+            primitive["relief_kind"] = "manual"
+        manual_reliefs.append(relief)
         splice_at = segment_prim_bounds[idx][0] if anchor_mode == "start" else segment_prim_bounds[idx][1]
         prim[splice_at:splice_at] = relief
         reliefs.append(relief)
@@ -388,13 +590,21 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
             reliefs.append(relief)
 
     feature_primitives = [item for relief in reliefs for item in relief]
+    without_manual = [pr for pr in prim if pr.get("relief_kind") != "manual"]
+    auto_feature = [item for relief in reliefs if relief not in manual_reliefs for item in relief]
     return {
+        "manual_relief_groups": [primitive_to_points(relief) for relief in sorted(
+            manual_reliefs, key=lambda r: -max(float(pr["p1"][1]) for pr in r))],
+        "finish_primitives_without_manual_reliefs": without_manual,
+        "finish_points_without_manual_reliefs": primitive_to_points(without_manual),
+        "auto_feature_points": primitive_to_points(auto_feature),
         "finish_primitives": prim,
         "rough_primitives": _primitives_without_relief(prim),
         "feature_primitives": feature_primitives,
         "finish_points": primitive_to_points(prim),
         "rough_points": primitive_to_points(_primitives_without_relief(prim)),
         "feature_points": primitive_to_points(feature_primitives),
+        "edge_adjustments": edge_adjustments,
     }
 
 
@@ -415,6 +625,22 @@ def _splice_thread_relief(primitives: List[Dict[str, object]], feature: Dict[str
         relief_radius = float(feature.get("radius", 0.0) or 0.0)
     except (KeyError, TypeError, ValueError):
         return []
+    # F4 (Praxis-Audit 2026-10-02): der Zylinder-Anker haengt von der
+    # Bearbeitungsseite ab. Aussen laeuft die Kontur auf dem Nenndurchmesser;
+    # innen liegt die Kontur (Bohrung) auf dem Kerndurchmesser - der Freistich
+    # oeffnet von dort in Richtung Nenn-Ø und darueber hinaus um die DIN-Tiefe.
+    anchor_mode = str(feature.get("_anchor") or "nominal").strip().lower()
+    internal = bool(feature.get("internal"))
+    anchor_diameter = diameter
+    anchor_tol = 0.05
+    if internal and anchor_mode == "core":
+        core = feature.get("_core_diameter")
+        if core is None:
+            return []
+        anchor_diameter = float(core)
+        # Kernbohrung darf innerhalb der 6H-Toleranz ueber dem Norm-D1 liegen
+        # (ISO 965-1; der DIN-Grund geht ohnehin ueber den Nenn-Ø).
+        anchor_tol += _minor_tol(float(feature.get("_pitch") or 0.0))
     lo, hi = sorted((entry_z, exit_z))
     eps = 1e-6
     for index, primitive in enumerate(primitives):
@@ -426,10 +652,15 @@ def _splice_thread_relief(primitives: List[Dict[str, object]], feature: Dict[str
             continue
         x1, z1 = float(p1[0]), float(p1[1])
         x2, z2 = float(p2[0]), float(p2[1])
-        if abs(x1 - x2) > eps or abs(x1 - diameter) > 0.05:
+        if abs(x1 - x2) > eps or abs(x1 - anchor_diameter) > anchor_tol:
             continue
         if min(z1, z2) > lo + eps or max(z1, z2) < hi - eps:
             continue
+        # Der Freistich setzt an der tatsaechlich gefundenen Zylinderstrecke an
+        # (2026-10-06): innerhalb der Toleranz liegt die Kontur z. B. auf dem
+        # Kernloch-Ø 10,2 statt auf dem rechnerischen D1 10,106 - bisher wurde
+        # dort auf D1 umgesetzt, die Kontur bekam eine Stufe (Hinterschnitt).
+        anchor_diameter = x1
         travel = 1.0 if z2 >= z1 else -1.0
         first_z, second_z = (entry_z, exit_z) if (exit_z - entry_z) * travel >= 0 else (exit_z, entry_z)
         width = abs(second_z - first_z)
@@ -439,7 +670,7 @@ def _splice_thread_relief(primitives: List[Dict[str, object]], feature: Dict[str
             bottom_width = width * 0.5
         if bottom_width >= width - eps:
             return []
-        x_relief = diameter + (2.0 * depth if bool(feature.get("internal")) else -2.0 * depth)
+        x_relief = diameter + (2.0 * depth if internal else -2.0 * depth)
         # DIN 76 defines g1 and g2 from the shoulder, not a symmetric
         # trapezoid.  The thread-side transition is the 30 degree flank with
         # axial width g2-g1; g1 is the straight relief-ground distance to the
@@ -452,7 +683,9 @@ def _splice_thread_relief(primitives: List[Dict[str, object]], feature: Dict[str
         # enters the relief; contour segments may be stored in either travel
         # direction and are reversed only after this geometry is built.
         thread_z_dir = 1.0 if exit_z >= entry_z else -1.0
-        surface_r, relief_r = diameter / 2.0, x_relief / 2.0
+        # surface_r ist die tatsaechlich vorhandene Zylinderflaeche
+        # (Nenn-Ø aussen, Kern-Ø innen); relief_r der Freistichgrund (DIN).
+        surface_r, relief_r = anchor_diameter / 2.0, x_relief / 2.0
         radial_dir = 1.0 if surface_r > relief_r else -1.0
         # The shoulder radius cannot exceed the available radial depth.  This
         # matters for the very shallow DIN inside forms (dg = D + 0.5).
@@ -478,7 +711,12 @@ def _splice_thread_relief(primitives: List[Dict[str, object]], feature: Dict[str
         if math.hypot(surface_r - arc_end[0], exit_z - arc_end[1]) > eps:
             forward_items.append({"type": "line", "p1": [arc_end[0] * 2.0, arc_end[1]], "p2": [surface_r * 2.0, exit_z]})
 
-        forward_travel = (first_z - entry_z) * thread_z_dir >= -eps
+        # Konturlauf in Gewinderichtung: Profil wie gebaut (entry -> exit).
+        # Gegenlauf (Aussen-Links/Innen-Rechts): first_z ist dann exit_z und
+        # das Profil muss gespiegelt durchlaufen werden - die fruehere
+        # Pruefung auf first_z lieferte hier ebenfalls "vorwaerts" und
+        # faltete den Freistich (LES-056, 2026-09-29).
+        forward_travel = travel * thread_z_dir > 0.0
         if forward_travel:
             profile_items = forward_items
         else:
@@ -493,7 +731,7 @@ def _splice_thread_relief(primitives: List[Dict[str, object]], feature: Dict[str
         feature_data = {"role": "feature", "feature_type": "din_relief", "source": "thread_auto"}
         relief = [{**item, **feature_data} for item in profile_items]
         replacement: List[Dict[str, object]] = []
-        for a, b in (((x1, z1), (diameter, first_z)), ((diameter, second_z), (x2, z2))):
+        for a, b in (((x1, z1), (anchor_diameter, first_z)), ((anchor_diameter, second_z), (x2, z2))):
             if math.hypot(b[0] - a[0], b[1] - a[1]) > eps:
                 replacement.append({"type": "line", "p1": [a[0], a[1]], "p2": [b[0], b[1]]})
             if a == (x1, z1):
@@ -660,7 +898,13 @@ def validate_contour_segments_for_profile(params: Dict[str, Any]) -> Tuple[bool,
             errors.append(f"Zeile {i+1}: {etype} ist nur an einer Ecke möglich (Segmente sind colinear).")
             continue
 
-        if etype in ("chamfer", "fase"):
+        if etype in CHAMFER_KINDS:
+            # Werkstueckmass (Radius, Z) wie in build_contour_variants (Format 5)
+            l1_r = math.hypot(v1[0] / 2.0, v1[1])
+            l2_r = math.hypot(v2[0] / 2.0, v2[1])
+            if ev >= min(l1_r, l2_r):
+                errors.append(f"Zeile {i+1}: Fase ist zu groß für die angrenzenden Segmente.")
+        elif etype == CHAMFER_LEGACY:
             if ev >= min(l1, l2):
                 errors.append(f"Zeile {i+1}: Fase ist zu groß für die angrenzenden Segmente.")
         elif etype in ("radius", "r", "fillet"):
