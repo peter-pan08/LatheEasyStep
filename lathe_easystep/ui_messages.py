@@ -18,6 +18,7 @@ OP_FIELDS = {
     OpType.GROOVE: {"feed", "safe_z", "tool", "width", "depth"},
     OpType.DRILL: {"feed", "safe_z", "tool", "depth", "dwell", "peck_depth"},
     OpType.KEYWAY: {"depth_per_pass", "tool", "feed"},
+    OpType.RELIEF: {"major_diameter", "pitch", "face_z", "bore_diameter"},
     OpType.ABSPANEN: {"depth_per_pass", "tool", "undercut_tool"},
 }
 
@@ -45,6 +46,7 @@ def _normalize_op_type(op_type: str | None) -> str | None:
         "GROOVE": OpType.GROOVE,
         "DRILL": OpType.DRILL,
         "KEYWAY": OpType.KEYWAY,
+        "RELIEF": OpType.RELIEF,
     }
     return lookup.get(op_type.strip().upper(), op_type)
 
@@ -68,6 +70,13 @@ def parse_error_location(exc: Exception) -> dict:
     return {"op_number": op_number, "op_type": op_type, "field_key": field_key, "detail": detail}
 
 
+def _resolve_tokens(params, lang):
+    """20E: Parameterwerte der Form `@katalogschluessel` (Maschinenbefunde) in der Anzeigesprache aufloesen."""
+    return {key: (TRANSLATIONS.tr(value[1:], lang).replace("{step}", str(params.get("step", "")))
+                  if isinstance(value, str) and value.startswith("@") else value)
+            for key, value in params.items()}
+
+
 def format_user_error(handler, exc: Exception, *, fallback_title: str = "") -> str:
     lang = _lang(handler)
     location = parse_error_location(exc)
@@ -78,7 +87,9 @@ def format_user_error(handler, exc: Exception, *, fallback_title: str = "") -> s
     tab = _tab(handler, op_type)
     localized = localized_cause(exc)
     if localized is not None:
-        detail = TRANSLATIONS.tr(localized.key, lang).format(**localized.params)
+        detail = TRANSLATIONS.tr(localized.key, lang).format(**_resolve_tokens(localized.params, lang))
+        for extra_key, extra_params in getattr(localized, "extra_lines", ()) or ():
+            detail += "\n- " + TRANSLATIONS.tr(extra_key, lang).format(**_resolve_tokens(extra_params, lang))
         if op_number:
             return TRANSLATIONS.tr("message.step_error", lang).format(step=op_number, tab=tab, detail=detail)
         return TRANSLATIONS.tr("message.generic_error", lang).format(detail=detail)

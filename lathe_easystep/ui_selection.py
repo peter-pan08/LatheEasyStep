@@ -157,6 +157,7 @@ def handle_selection_change(handler, row: int) -> None:
                 OpType.GROOVE: 5,
                 OpType.DRILL: 6,
                 OpType.KEYWAY: 7,
+                OpType.RELIEF: 8,
             }
             handler._dirty.warning_suppressed = True
             try:

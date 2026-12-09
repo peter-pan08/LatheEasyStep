@@ -37,6 +37,7 @@ def build_program_data(handler):
         header,
         handler._program_file_meta(),
         tools,
+        machine_ref=getattr(handler, "_machine_ref", None),
     )
 
 
@@ -78,41 +79,99 @@ def drop_step_file_link(op) -> None:
         params.pop(STEP_FILE_PATH_KEY, None)
 
 
-def _gcode_lines_with_confirmation(handler) -> List[str]:
-    """Regulaere Erzeugung; scheitert sie NUR an unbekannter Werkzeuggeometrie (Klasse B), zeigt ein Sammellauf
-    alle Befunde und der Anwender muss die Erzeugung ausdruecklich freigeben. Jede andere Ablehnung
-    (Klasse C) wird unveraendert geworfen - der Dialog ersetzt keine Sicherheitspruefung. Abbruch:
-    `GcodeGenerationCancelled`, bevor irgendeine Datei angefasst wird."""
-    try:
-        return handler._build_gcode_lines()
-    except Exception as exc:
-        if unverified_cause(exc) is None:
-            raise
-        first = exc
-    review = handler._review_unverified_geometry()      # andere Ablehnungen werfen hier
-    if not review.findings:
-        raise first
-    if not handler._confirm_unverified_geometry(review):
-        raise GcodeGenerationCancelled()
-    return handler._build_gcode_lines(unverified_ack=review.token)
+def _gcode_lines_with_confirmation(handler, undo: list) -> List[str]:
+    """Regulaere Erzeugung; scheitert sie an einer Werkzeugwarnung (unvollstaendige Werkzeugdaten oder erkannter
+    Widerspruch Werkzeug/Bearbeitung, `tool_geometry_gate`), zeigt ein Sammellauf alle Befunde in EINEM Dialog und der
+    Anwender muss die Erzeugung ausdruecklich freigeben. Jede andere Ablehnung (technisch ungueltig, Eingabe-/
+    Geometriefehler, Futter-Sperrzone) wird unveraendert geworfen - auch im Sammellauf. Abbruch:
+    `GcodeGenerationCancelled`, bevor irgendeine Datei angefasst wird.
+
+    19J-2: hat der Anwender im Dialog einen Korrekturwert geprueft (`Confirmation.changes`), erzeugt LES genau mit
+    diesen Werten und dem Token dieser Pruefung; die Werte gehen erst jetzt in die Schritte. `undo` erhaelt den
+    Zustand davor - der Aufrufer stellt ihn bei jedem Fehler bis zum geschriebenen Programm wieder her."""
+    machine_ack = None
+    token = None
+    for _attempt in range(3):
+        try:
+            return _build_lines(handler, token, machine_ack)
+        except Exception as exc:
+            draft = _machine_draft_cause(exc)
+            if draft is not None and machine_ack is None:
+                # 20E: Maschinenpruefung unvollstaendig -> nur nach ausdruecklicher Bestaetigung als Entwurf erzeugen
+                if not handler._confirm_machine_draft(draft.report):
+                    raise GcodeGenerationCancelled(machine=True) from None
+                machine_ack = draft.report.signature()
+                continue
+            if token is not None or unverified_cause(exc) is None:
+                raise
+            first = exc
+        review = handler._review_unverified_geometry()      # andere Ablehnungen werfen hier
+        if not review.findings:
+            raise first
+        result = handler._confirm_unverified_geometry(review)
+        if not result:
+            raise GcodeGenerationCancelled()
+        changes = getattr(result, "changes", None) or {}
+        token = getattr(result, "token", None) or review.token
+        for index, values in changes.items():
+            index = int(index)
+            op = handler.model.operations[index]
+            # Zustand VOR der ersten Aenderung festhalten (18H): scheitert schon die Uebernahme (z. B. die Anzeige),
+            # nimmt der Aufrufer alles zurueck und es wird nichts mit halb uebernommenen Werten erzeugt
+            undo.append((index, deepcopy(op.params), deepcopy(getattr(handler, "_dirty", None)),
+                         getattr(handler, "_status_notice", "")))
+            op.params.update(values)
+            handler._mark_dirty(operation_index=index)
+            if getattr(handler, "_active_form_operation_index", -1) == index:
+                handler._load_params_to_form(op)
+            handler._refresh_operation_list(handler._selected_operation_index())
+    return _build_lines(handler, token, machine_ack)
+
+
+def _build_lines(handler, token, machine_ack):
+    """Aufruf wie vor 20E (ohne Argumente), solange weder Werkzeug- noch Maschinenfreigabe vorliegt."""
+    kwargs = {}
+    if token is not None:
+        kwargs["unverified_ack"] = token
+    if machine_ack is not None:
+        kwargs["machine_ack"] = machine_ack
+    return handler._build_gcode_lines(**kwargs)
+
+
+def _machine_draft_cause(exc):
+    from .machine_limits import MachineDraftRequired
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, MachineDraftRequired):
+            return exc
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return None
 
 
 def write_gcode_file(handler, file_path: str) -> None:
     gcode_path = handler._normalized_file_path(file_path) or file_path
-    lines = _gcode_lines_with_confirmation(handler)
-    if not isinstance(lines, list) or len(lines) < 4:
-        raise ValueError("G-Code-Erzeugung lieferte kein vollstaendiges Programm; Datei wurde nicht geschrieben.")
-    directory = os.path.dirname(os.path.abspath(gcode_path)) or "."
-    fd, temporary_path = tempfile.mkstemp(prefix=".lathe-easystep-", suffix=".ngc", dir=directory, text=True)
+    undo: list = []
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines))
-        os.replace(temporary_path, gcode_path)
-    except Exception:
+        lines = _gcode_lines_with_confirmation(handler, undo)
+        if not isinstance(lines, list) or len(lines) < 4:
+            raise ValueError("G-Code-Erzeugung lieferte kein vollstaendiges Programm; Datei wurde nicht geschrieben.")
+        directory = os.path.dirname(os.path.abspath(gcode_path)) or "."
+        fd, temporary_path = tempfile.mkstemp(prefix=".lathe-easystep-", suffix=".ngc", dir=directory, text=True)
         try:
-            os.unlink(temporary_path)
-        except OSError:
-            pass
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines))
+            os.replace(temporary_path, gcode_path)
+        except Exception:
+            try:
+                os.unlink(temporary_path)
+            except OSError:
+                pass
+            raise
+    except BaseException:
+        if undo:                                   # uebernommene Korrekturwerte zuruecknehmen (19J-2)
+            from .ui_flow import _restore_thread_lengths
+            _restore_thread_lengths(handler, undo)
         raise
     handler._current_gcode_path = gcode_path
 
@@ -168,9 +227,6 @@ def handle_save_step(handler, *, step_file_filter: str) -> None:
         try:
             handler._update_selected_operation(force=True)
             op = handler.model.operations[idx]
-            warning = handler._tool_orientation_mismatch(op)
-            if warning:
-                QtWidgets.QMessageBox.warning(parent, _tr(handler, "dialog.tool_orientation_check.title"), warning)
             write_step_file(handler, op, file_path)
         except Exception as exc:
             QtWidgets.QMessageBox.critical(parent, _tr(handler, "dialog.step.save.title"), format_user_error(handler, exc, fallback_title=_tr(handler, "message.step.save_failed")))
@@ -378,6 +434,11 @@ def handle_load_program(handler) -> None:
         handler._load_program_header_to_form(header)
         handler._current_program_path = current_program_path
         handler._current_gcode_path = current_gcode_path
+        try:
+            from .ui_machine_profile import on_project_loaded
+            on_project_loaded(handler, program_data)       # Maschinenreferenz (Format 7) uebernehmen; alte Projekte: keine
+        except Exception:
+            pass
 
         handler._rebuild_all_operation_geometry()
 

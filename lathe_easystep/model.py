@@ -16,6 +16,7 @@ class OpType:
     DRILL = "drill"
     KEYWAY = "keyway"
     ABSPANEN = "abspanen"
+    RELIEF = "relief"
 
 
 @dataclass

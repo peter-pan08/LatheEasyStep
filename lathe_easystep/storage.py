@@ -18,7 +18,7 @@ GCODE_FILE_PATH_KEY = "__gcode_file_path"
 # version. Programm- und Step-Dateien teilen sich denselben Versionszaehler
 # und dieselbe Migrationskette (_MIGRATIONS) - eine Step-Datei ist inhaltlich
 # dieselbe Operation-Form wie ein Eintrag in operations[] einer Programmdatei.
-CURRENT_FORMAT_VERSION = 5
+CURRENT_FORMAT_VERSION = 7
 
 
 def _migrate_v1_to_v2(payload: Dict[str, object]) -> Dict[str, object]:
@@ -123,11 +123,106 @@ def _migrate_v4_to_v5(payload: Dict[str, object]) -> Dict[str, object]:
     return migrated
 
 
+def _legacy_relief_letter(norm: object) -> str | None:
+    """Buchstabe der alten Freistich-Norm ("DIN 76-A", "din76_b", "C" ...) oder None (fehlt) / "?" (unbekannt)."""
+    text = str(norm or "").strip().lower()
+    if not text:
+        return None
+    match = re.fullmatch(r"(?:din\s*76\s*[-_ ]?)?([abc])", text)
+    return match.group(1).upper() if match else "?"
+
+
+def _migrate_contour_relief_features(entry: Dict[str, object]) -> None:
+    """Manuelle Konturmerkmale `din_relief` (bis v5 ein Rechteck aus Presetmassen am Segmentende, Norm nur als Label):
+    seit v6 der DIN-76-1-Freistich aus `din76_feature` an der Stirn des Segments. Die alte Rechteckgeometrie ist keine
+    DIN-Kontur und liegt anders (sie begann am Segmentende und reichte darueber hinaus; der DIN-Freistich reicht von der
+    Stirn ueber das Gewindesegment zurueck). Darum ist die Form nie ableitbar: jedes Merkmal wird "undecided", der
+    Anwender waehlt Normal oder Kurz (Konturtabelle), bis dahin keine NC-Erzeugung. Gewindegroesse, Seite und Lage
+    bleiben unveraendert; ein Merkmal, das schon eine Wahl traegt, wird nicht angefasst."""
+    params = entry.get("params")
+    segments = params.get("segments") if isinstance(params, dict) else None
+    for segment in segments if isinstance(segments, list) else []:
+        if not isinstance(segment, dict):
+            continue
+        nested = segment.get("feature")
+        if isinstance(nested, dict):
+            if str(nested.get("feature_type") or "").strip().lower() == "din_relief":
+                nested.setdefault("relief_mode", "undecided")
+                nested.pop("norm", None)
+        elif str(segment.get("feature_type") or "").strip().lower() == "din_relief":
+            segment.setdefault("feature_relief_mode", "undecided")
+            segment.pop("feature_norm", None)
+
+
+def _migrate_v5_to_v6(payload: Dict[str, object]) -> Dict[str, object]:
+    """v5 -> v6 (2026-10-21, 19I-4): der Gewindefreistich ist jetzt der DIN-76-1-Freistich aus `din76_feature` mit der
+    Wahl Kein / Normal / Kurz (`relief_mode` "off"/"normal"/"short") statt der alten Rechteck-/Presetgeometrie mit
+    Normlabel. Es gibt keinen Legacy-Modus: die alte Geometrie wird nie weiterverwendet, beim Erzeugen wird die neue
+    Geometrie gegen die Kontur geprueft (Bauraumpruefung mit Vorschlaegen, NC gesperrt bei Konflikt).
+    Ableitung der Form aus den alten Einstellungen:
+    - "off" (oder leer/fehlend) bleibt "off";
+    - die alten Werte "suggest"/"suggest_din_relief"/"auto"/"automatic" waren die Normalform (die Kurzform wurde nur
+      ersatzweise gewaehlt, die Norm "DIN 76-A/B/C" war nur ein Label und beeinflusste die Geometrie nicht) -> "normal",
+      wenn `relief_norm` fehlt, "A" oder zur Seite passend "C" (innen) ist;
+    - eine andere Norm (B, oder C aussen) war moeglicherweise als Kurzform gemeint und ist nicht eindeutig; ebenso jeder
+      unbekannte Wert -> "undecided": der Anwender waehlt Kein/Normal/Kurz, bis dahin ist die NC-Erzeugung gesperrt;
+    - `relief_norm` entfaellt (die Form bestimmt LES aus Innen/Aussen und Normal/Kurz).
+    Manuelle Konturmerkmale `din_relief` werden ebenfalls auf die DIN-Kontur umgestellt (`_migrate_contour_relief_features`):
+    immer "undecided".
+    Tatsaechliche Gewinde- oder Werkstueckmasse werden nicht angefasst."""
+    from .contour_logic import RELIEF_NORMAL, RELIEF_UNDECIDED, normalize_thread_relief_mode
+    from .gcode_utils import is_internal_side
+    migrated = deepcopy(payload)
+    migrated["version"] = 6
+    entries = migrated.get("operations") if isinstance(migrated.get("operations"), list) else [migrated]
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("op_type") == OpType.CONTOUR:
+            _migrate_contour_relief_features(entry)
+            continue
+        if not isinstance(entry, dict) or entry.get("op_type") != OpType.THREAD:
+            continue
+        params = entry.get("params")
+        if not isinstance(params, dict):
+            continue
+        if "relief_mode" in params:
+            mode = normalize_thread_relief_mode(params.get("relief_mode"))
+            if mode == RELIEF_NORMAL:
+                letter = _legacy_relief_letter(params.get("relief_norm"))
+                internal = is_internal_side(params.get("orientation", 0))
+                if letter not in (None, "A") and not (letter == "C" and internal):
+                    mode = RELIEF_UNDECIDED
+            params["relief_mode"] = mode
+        params.pop("relief_norm", None)
+    return migrated
+
+
+def _migrate_v6_to_v7(payload: Dict[str, object]) -> Dict[str, object]:
+    """v6 -> v7 (2026-12-08, 20D/MP-7): optionale Maschinenprofil-Referenz `machine_ref` auf Programmebene
+    (`{"profile_id", "profile_name", "config_fingerprint", "kind"}`, keine Maschinenwerte). Rein additiv: aeltere
+    Programme und Steps haben keine Referenz und bekommen auch keine - es wird NIE eine Maschine geraten oder
+    automatisch zugeordnet. Beim Oeffnen aendert sich die Datei nicht (Migration nur im Speicher)."""
+    migrated = deepcopy(payload)
+    migrated["version"] = 7
+    return migrated
+
+
+def extract_machine_ref(program_data: Dict[str, object]) -> Dict[str, object] | None:
+    """Gueltige Maschinenprofil-Referenz eines Programms (oder `None`: keine/ungueltige Referenz).
+
+    Liest `machine_ref` unabhaengig von der Formatversion; fehlt das Feld (v1-v6), gibt es keine Zuordnung."""
+    from .machine_project import validate_machine_ref
+    if not isinstance(program_data, dict):
+        return None
+    return validate_machine_ref(program_data.get("machine_ref"))
+
+
 _MIGRATIONS: Dict[int, Callable[[Dict[str, object]], Dict[str, object]]] = {
     1: _migrate_v1_to_v2,
     2: _migrate_v2_to_v3,
     3: _migrate_v3_to_v4,
     4: _migrate_v4_to_v5,
+    5: _migrate_v5_to_v6,
+    6: _migrate_v6_to_v7,
 }
 
 

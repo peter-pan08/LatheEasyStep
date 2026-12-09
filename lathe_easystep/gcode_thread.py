@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List, Tuple
 
-from .contour_logic import thread_relief_spec
+from .contour_logic import RELIEF_NORMAL, RELIEF_SHORT, normalize_thread_relief_mode, thread_relief_spec
 from .model import Operation
 from .numeric import finite_float, whole_number, validate_finite_data
 from .gcode_utils import LocalizedValueError, float_or_none, gcode_comment, is_internal_side, is_left_hand, resolve_internal_safe_x, validate_internal_x_limit
@@ -203,9 +203,8 @@ def generate_thread_gcode(
         comments.append(
             f"({gcode_comment('gcode.comment.thread.approach', lang, length=f'{approach_length:.3f}', z=f'{g76_start_z:.3f}')})"
         )
-    relief_mode = str(op.params.get("relief_mode", "off") or "off").strip().lower()
-    relief_norm = str(op.params.get("relief_norm", "DIN 76-A") or "DIN 76-A").strip()
-    if relief_mode in ("suggest", "suggest_din_relief"):
+    relief_mode = normalize_thread_relief_mode(op.params.get("relief_mode", "off"))
+    if relief_mode in (RELIEF_NORMAL, RELIEF_SHORT):
         relief_data = op.params.get("_derived_relief")
         if not isinstance(relief_data, dict):
             relief_data = thread_relief_spec(op.params)
@@ -222,15 +221,16 @@ def generate_thread_gcode(
                 "("
                 + gcode_comment(
                     "gcode.comment.thread.din_relief", lang,
-                    norm=relief_norm, size=relief_size, orientation=orientation_label,
+                    norm=str(relief_data.get("norm", "DIN 76-1")), size=relief_size, orientation=orientation_label,
                     width=relief_width, depth=relief_depth, variant=variant_suffix,
                 )
                 + ")"
             )
-            overlap_value = float(relief_data["thread_overlap"])
-            comments.append(
-                f"({gcode_comment('gcode.comment.thread.end_overlap', lang, end_z=f'{end_z:.3f}', overlap=f'{overlap_value:.3f}')})"
-            )
+            if relief_data.get("thread_overlap") is not None:
+                overlap_value = float(relief_data["thread_overlap"])
+                comments.append(
+                    f"({gcode_comment('gcode.comment.thread.end_overlap', lang, end_z=f'{end_z:.3f}', overlap=f'{overlap_value:.3f}')})"
+                )
 
     lines: List[str] = []
     append_tool_and_spindle(

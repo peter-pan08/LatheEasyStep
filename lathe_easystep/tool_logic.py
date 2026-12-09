@@ -6,7 +6,6 @@ import re
 
 from qtpy import QtCore, QtGui
 
-from .gcode_utils import is_internal_side
 from .tool_pictogram import GEOMETRY_INCONSISTENT, GEOMETRY_WEDGE, build_tool_pictogram, build_pictogram_shapes, classify_family
 from .tool_visuals import ToolVisualProvider, ToolVisualRequest
 from .translations import TRANSLATIONS
@@ -19,79 +18,6 @@ def tool_combo_label(_handler, tool, max_comment: int = 32) -> str:
     diameter = f"{tool.d:.2f}".rstrip("0").rstrip(".")
     diameter = diameter if diameter else "0"
     return f"T{tool.t:02d} – {comment} ({diameter} mm)"
-
-
-def operation_side_hint(_handler, op):
-    params = op.params or {}
-    if op.op_type == _handler.OpType.FACE:
-        raw = params.get("finish_direction", 0)
-        if isinstance(raw, str):
-            idx = 1 if raw.strip().lower() == "inside_out" else 0
-        else:
-            try:
-                idx = int(float(raw))
-            except Exception:
-                idx = 0
-        return "outside" if idx == 0 else "inside"
-    if op.op_type == _handler.OpType.GROOVE:
-        try:
-            idx = int(float(params.get("lage", 0)))
-        except Exception:
-            idx = 0
-        if idx == 0:
-            return "outside"
-        if idx == 1:
-            return "inside"
-    if op.op_type == _handler.OpType.ABSPANEN:
-        return "inside" if is_internal_side(params.get("side", 0)) else "outside"
-    if op.op_type == _handler.OpType.THREAD:
-        return "inside" if is_internal_side(params.get("orientation", 0)) else "outside"
-    return None
-
-
-def tool_comment_side_hint(_handler, comment: str):
-    if not comment:
-        return None
-    normalized = re.sub(r"[^a-z0-9]+", " ", comment.lower())
-    words = normalized.split()
-    inside_words = {"innen", "inside", "inner", "id"}
-    outside_words = {"außen", "aussen", "outside", "outer", "od"}
-    if any(word in inside_words for word in words):
-        return "inside"
-    if any(word in outside_words for word in words):
-        return "outside"
-    return None
-
-
-def tool_orientation_mismatch(handler, op):
-    hint = handler._operation_side_hint(op)
-    if not hint:
-        return None
-    try:
-        tool_num = int(float(op.params.get("tool", 0)))
-    except Exception:
-        tool_num = 0
-    if tool_num <= 0:
-        return None
-    tool = handler._tool_table.tools.get(tool_num)
-    if not tool:
-        return None
-    comment_hint = handler._tool_comment_side_hint(tool.comment)
-    if comment_hint and comment_hint != hint:
-        detail = tool.comment or tool.iso_code or ""
-        if detail:
-            detail = f" ({detail})"
-        return f"Tool T{tool.toolno:02d} scheint für {comment_hint} zu sein, die Operation wirkt aber wie {hint}{detail}."
-    return None
-
-
-def collect_tool_orientation_warnings(handler):
-    warnings = []
-    for idx, op in enumerate(handler.model.operations):
-        message = handler._tool_orientation_mismatch(op)
-        if message:
-            warnings.append(f"Schritt {idx+1}: {message}")
-    return warnings
 
 
 def radius_warning_details(handler):

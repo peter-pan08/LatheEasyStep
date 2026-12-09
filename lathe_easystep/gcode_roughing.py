@@ -15,7 +15,7 @@ from .radius_comp_check import (
     GEOMETRY_MARGIN_MM, RESERVE_REMAINING_MM, CompUnverifiable, _centre_offset, check_emitted_compensation, compensated_end_centre,
     reachable_concave_fillets, entry_overcut_mm,
     exit_overcut_limit_mm, exit_overcut_mm)
-from .tool_geometry_gate import gate_unverified
+from .tool_geometry_gate import REASON_CONFLICT, gate_unverified
 from .tool_geometry import _normalized_wedge, edge_into_generated_surface, insert_wedge, motion_clear_of_wedge, wedge_clearance_violation, z_monotonic_front_to_back
 from .gcode_safety import _motion_state, activate_pending_css, append_tool_and_spindle, emit_approach, external_rear_reach, tool_rear_reach, get_safe_position, internal_entry, nose_compensation_command, validate_chuck_segment, suspend_css
 from .gcode_utils import (
@@ -234,9 +234,10 @@ def _reject_nose_outside_cutting_side(settings: Optional[Dict[str, object]], too
     over_x = radius - offset_r if external else radius + offset_r   # Richtung Material
     over_z = radius - offset_z                                       # Richtung -Z (Vorschub)
     if max(over_x, over_z) > 1e-9:
-        raise LocalizedValueError("message.abspanen.nose_outside_cutting_side", tool=tool_num,
-                                  orientation=orientation, radius=radius, over_x=over_x, over_z=over_z,
-                                  needed=2 if external else 3)
+        # 19J: Werkzeugwahl des Bedieners - bestaetigungspflichtige Warnung (z. B. Aussen-Schneidenlage innen)
+        gate_unverified(settings, "message.abspanen.nose_outside_cutting_side", tool=tool_num,
+                        skipped=("nose_cutting_side",), reason=REASON_CONFLICT, orientation=orientation,
+                        radius=radius, over_x=over_x, over_z=over_z, needed=2 if external else 3)
 
 
 def _emit_relief_pass(
@@ -275,58 +276,6 @@ def _emit_relief_pass(
             lines.append(f"{code} X{x:.3f} Z{z:.3f} F{relief_feed:.3f}")
     suspend_css(lines, settings)
     lines.append(f"G0 Z{safe_z:.3f}")
-
-
-def _emit_manual_relief_grooves(lines: List[str], groups: List[List[Point]], settings: Dict[str, object],
-                                p: Dict[str, object], *, external: bool, safe_z: float, tool: int,
-                                spindle: float, feed: float) -> None:
-    """Manueller Rechteck-Freistich als Einstich (o220): Nutbreite = Freistich-
-    breite, Nutgrund = Freistichdurchmesser, Werkzeugbreite aus der
-    Werkzeugtabelle (ISO-Einstechcode im Kommentar). Bezugspunkt wie beim
-    Einstich-Reiter: Mitte der Schneide; o220 fuehrt beide Flanken um die
-    halbe Werkzeugbreite versetzt."""
-    tool_info = (settings.get("tools", {}) or {}).get(tool)
-    width = None
-    if tool_info is not None:
-        getter = getattr(tool_info, "get", None)
-        raw = getter("insert_width_mm") if callable(getter) else getattr(tool_info, "insert_width_mm", None)
-        width = float_or_none(raw)
-    for points in groups:
-        if len(points) != 4 or abs(points[0][1] - points[1][1]) > 1e-6 or abs(points[2][1] - points[3][1]) > 1e-6 \
-                or abs(points[1][0] - points[2][0]) > 1e-6 or abs(points[0][0] - points[3][0]) > 1e-6:
-            raise LocalizedValueError("message.abspanen.relief_manual_shape_unsupported")
-        (x_anchor, z_a), (x_floor, _), (_, z_far), _ = points
-        relief_width = abs(z_far - z_a)
-        if external:
-            # F3 (2026-10-02): der Einstich beginnt am tatsaechlich noch
-            # vorhandenen Material ueber dem Freistich (z. B. Kegel-Ueberbrueckung
-            # beim Schruppen, Rohteil hinter dem Konturende), nicht am
-            # Konturdurchmesser - sonst Eilgang durchs Material.
-            stock = float_or_none(settings.get("xa"))
-            lo, hi = sorted((z_a, z_far))
-            known = [m for m in (known_material_x(settings, lo + (hi - lo) * k / 20.0, True, stock)
-                                 for k in range(21)) if m is not None] if stock else []
-            if known and max(known) > x_anchor:
-                x_anchor = max(known)
-        if width is None or width <= 0.0:
-            raise LocalizedValueError("message.abspanen.relief_groove_tool_width_unknown", tool=tool)
-        if width > relief_width + 1e-6:
-            raise LocalizedValueError("message.abspanen.relief_groove_tool_too_wide", tool=tool,
-                                      width=width, relief_width=relief_width)
-        groove = {
-            "tool": tool, "spindle": spindle, "feed": feed, "lage": 0 if external else 1, "mode": 0,
-            "C": (z_a + z_far) / 2.0, "A_start": x_anchor, "A_end": x_floor, "width": relief_width,
-            "use_tool_width": True, "cutting_width": width, "depth_per_pass": abs(x_anchor - x_floor) / 2.0,
-            "retract": 0.0, "safe_z": safe_z, "spindle_mode": p.get("spindle_mode"),
-            "spindle_max_rpm": p.get("spindle_max_rpm"), "cutting_speed": p.get("cutting_speed"),
-            "coolant_mode": p.get("coolant_mode", p.get("coolant", False)),
-        }
-        lines.append(f"({gcode_comment('gcode.comment.relief_groove', settings.get('lang'), width=f'{relief_width:.3f}', tool_width=f'{width:.3f}')})")
-        lines.extend(generate_groove_gcode(
-            Operation(OpType.GROOVE, groove), settings, require_tool=require_tool, get_tool_number=get_tool_number,
-            append_tool_and_spindle=append_tool_and_spindle, emit_coolant=emit_coolant,
-        ))
-    settings["_needs_groove_sub"] = True
 
 
 def segments_from_polyline(path: List[Point]) -> List[Segment]:
@@ -482,6 +431,37 @@ def get_retract_cfg(settings: Dict[str, object], side_idx: int) -> RetractCfg:
     return RetractCfg(x, z, True, True)
 
 
+_SUB_G1 = re.compile(r"^G1 X(-?\d+\.\d{3}) Z(-?\d+\.\d{3})$")
+_SUB_MOVE_END = re.compile(r"^G[123] X(-?\d+\.\d{3}) Z(-?\d+\.\d{3})\b")
+
+
+def _merge_collinear_sub_lines(lines: List[str]) -> List[str]:
+    """19I-6: Zwei unmittelbar aufeinanderfolgende G1 eines Konturunterprogramms, die auf den AUSGEGEBENEN Koordinaten
+    (3 Nachkommastellen, exakt in Tausendsteln gerechnet) auf einer Geraden in gleicher Richtung liegen, zu einer
+    Strecke zusammenfassen. LinuxCNC G7X (interp_g7x.cc, straight_segment::intersect_end) schneidet benachbarte
+    Strecken nach dem Aufmassversatz und bricht bei exakt paralleler Lage mit "Cannot intersect parallel lines" ab.
+    Die Kontur bleibt dieselbe Punktmenge: nur ein Zwischenpunkt auf der Geraden entfaellt. Nicht zusammengefasst
+    werden Umkehrpunkte (entgegengesetzte Richtung), Ecken, Boegen und die erste Bewegung (ihr Startpunkt ist der
+    Zyklusstart, der hier nicht bekannt ist)."""
+    out: List[str] = []
+    for line in lines:
+        m = _SUB_G1.match(line)
+        if m and len(out) >= 2:
+            prev, before = _SUB_G1.match(out[-1]), _SUB_MOVE_END.match(out[-2])
+            if prev and before:
+                a = [round(float(v) * 1000) for v in before.groups()]
+                b = [round(float(v) * 1000) for v in prev.groups()]
+                c = [round(float(v) * 1000) for v in m.groups()]
+                d1 = (b[0] - a[0], b[1] - a[1])
+                d2 = (c[0] - b[0], c[1] - b[1])
+                if (d1 != (0, 0) and d2 != (0, 0) and d1[0] * d2[1] - d1[1] * d2[0] == 0
+                        and d1[0] * d2[0] + d1[1] * d2[1] > 0):
+                    out[-1] = line
+                    continue
+        out.append(line)
+    return out
+
+
 def contour_sub_from_points(points: List[Point], sub_num: int) -> List[str]:
     lines: List[str] = [f"o{sub_num} sub"]
     prev: Optional[Point] = None
@@ -490,7 +470,7 @@ def contour_sub_from_points(points: List[Point], sub_num: int) -> List[str]:
             lines.append(f"G1 X{x:.3f} Z{z:.3f}")
             prev = (x, z)
     lines.append(f"o{sub_num} endsub")
-    return lines
+    return _merge_collinear_sub_lines(lines)
 
 
 def contour_sub_from_primitives(primitives: List[Dict[str, object]], sub_num: int) -> List[str]:
@@ -535,7 +515,7 @@ def contour_sub_from_primitives(primitives: List[Dict[str, object]], sub_num: in
             cur_x, cur_z = x2, z2
 
     lines.append(f"o{sub_num} endsub")
-    return lines
+    return _merge_collinear_sub_lines(lines)
 
 
 def _emit_segment_with_pauses(lines: List[str], start: Point, end: Point, feed: float, pause_enabled: bool, pause_distance: float, pause_duration: float):
@@ -1984,8 +1964,7 @@ def _roughing_undercut(path: List[Point], external: bool) -> Optional[Tuple[floa
 
 
 def _reject_roughing_undercut(path: List[Point], external: bool) -> None:
-    """LES-056 (per rs274 an den tatsaechlichen Werkzeugwegen nachgewiesen,
-    `tests/test_toolpath_geometry.py`): geht die Kontur von vorn gesehen
+    """Per rs274 an den tatsaechlichen Werkzeugwegen nachgewiesen: geht die Kontur von vorn gesehen
     hinter einen bereits erreichten Durchmesser zurueck (aussen kleiner,
     innen groesser), fahren die Schruppstrategien durch das Fertigteil
     (aussen: G71 ein Zug, G72 bis 7 mm; innen: Laengsschruppen 2,9 mm,
@@ -2159,9 +2138,6 @@ def _operation_paths(params: Dict[str, object], contour_params: Dict[str, object
     finish_path = variants["finish_points"] or []
     rough_contour_path = variants["rough_points"] or finish_path
     feature_path = variants["feature_points"] or []
-    if relief_mode != "ignore" and variants.get("manual_relief_groups"):
-        finish_path = variants["finish_points_without_manual_reliefs"] or finish_path
-        feature_path = variants["auto_feature_points"] or []
     return rough_contour_path, finish_path or rough_contour_path, feature_path, relief_mode
 
 
@@ -2317,15 +2293,15 @@ def _preclear_fit_key(found: Dict[str, float]) -> str:
             else "message.abspanen.preclear_tool_does_not_fit_back")
 
 
-def _reject_tool_clearance(points: List[Point], external: bool, wedge: Tuple[float, float], tool_num: int) -> None:
+def _reject_tool_clearance(points: List[Point], external: bool, wedge: Tuple[float, float], tool_num: int,
+                           settings: Optional[Dict[str, object]] = None) -> None:
+    """Bekannte Plattenkante gegen die Schlichtkontur - 19J: bestaetigungspflichtige Werkzeugwarnung."""
     found = wedge_clearance_violation(points, external, wedge)
     if found is not None:
         key = ("message.abspanen.tool_clearance_front" if found["side"] == 0.0
                else "message.abspanen.tool_clearance_back")
-        raise LocalizedValueError(
-            key, tool=tool_num, x=found["x"], z=found["z"],
-            needed=abs(found["needed"]), available=abs(found["available"]),
-        )
+        gate_unverified(settings, key, tool=tool_num, skipped=("insert_body_clearance",), reason=REASON_CONFLICT,
+                        x=found["x"], z=found["z"], needed=abs(found["needed"]), available=abs(found["available"]))
 
 
 def _external_shadowed_finish_ends(path: List[Point]) -> Dict[str, Dict[str, float]]:
@@ -2451,6 +2427,30 @@ def merge_material_cuts(cuts: List[Tuple[Point, Point]]) -> List[Tuple[Point, Po
                     continue
         merged.append(segment)
     return merged
+
+
+def _radial_pass_bands(cuts: List[Tuple[Point, Point]], external: bool,
+                       front_z: Optional[float]) -> List[Tuple[Point, Point]]:
+    """Ausgeschriebenes Planschruppen: ein radialer Zug auf der Ebene z (aussen nach innen, innen nach aussen) raeumt
+    das Band zwischen der vorigen Ebene (bzw. der Rohteilstirn) und z bis zu seinem Enddurchmesser - als Strecke mit
+    Z-Ausdehnung fuer das Materialmodell. Sicher, weil ein Zug nie unterhalb der vorhandenen Oberflaeche beginnt (das
+    waere ein Eilgang ins Material und wird vorher abgelehnt)."""
+    planes: Dict[float, float] = {}
+    for (x0, z0), (x1, z1) in cuts:
+        if abs(z1 - z0) > 1e-9 or abs(x1 - x0) <= 1e-9:
+            continue
+        if (x1 < x0) != external:
+            continue
+        end = min(x0, x1) if external else max(x0, x1)
+        key = round(z0, 9)
+        planes[key] = end if key not in planes else (min(planes[key], end) if external else max(planes[key], end))
+    bands: List[Tuple[Point, Point]] = []
+    previous = front_z
+    for z in sorted(planes, reverse=True):
+        if previous is not None and previous > z + 1e-9:
+            bands.append(((planes[z], previous), (planes[z], z)))
+        previous = z
+    return bands
 
 
 def _record_roughed_material(settings: Dict[str, object], key: Tuple[str, bool], *, base: List[Point],
@@ -2796,6 +2796,107 @@ def known_material_x(settings: Optional[Dict[str, object]], z: float, external: 
         if not (lo - 1e-6 <= z <= hi + 1e-6):
             return None
     return _material_x_at(_known_cuts(settings, external), z, external, stock_x)
+
+
+def material_beyond_intervals(settings: Optional[Dict[str, object]], external: bool, stock_x: float,
+                              threshold_x: float, z_from: float, z_to: float,
+                              tol: float = 1e-3) -> List[Tuple[float, float]]:
+    """Exakt (ohne Abtastung, 2026-10-18): Z-Intervalle in [z_from, z_to], in denen der bekannte Materialstand
+    ausserhalb von `threshold_x` liegt - aussen Materialoberflaeche > threshold_x + 2*tol (Durchmesser), innen
+    < threshold_x - 2*tol. Grundlage wie `known_material_x`: Oberflaeche = Rohmass, begrenzt durch jede Vorschub-
+    strecke, die z ueberdeckt (stueckweise linear). Material liegt dort ausserhalb, wo keine Strecke innerhalb der
+    Schwelle liegt - das Komplement der (je Strecke linear berechneten) "geraeumten" Intervalle; schmale Bereiche
+    zwischen Streckenenden werden so nicht uebersehen. Ausserhalb des Rohteils (za/zi) liegt kein Material."""
+    settings = settings or {}
+    lo, hi = sorted((float(z_from), float(z_to)))
+    za = float_or_none(settings.get("za"))
+    zi = float_or_none(settings.get("zi"))
+    if za is not None and zi is not None:
+        s_lo, s_hi = sorted((za, zi))
+        lo, hi = max(lo, s_lo), min(hi, s_hi)
+    if hi < lo:
+        return []
+    limit = float(threshold_x) + (2.0 * tol if external else -2.0 * tol)
+    outside = (lambda x: x > limit) if external else (lambda x: x < limit)
+    if not outside(float(stock_x)):
+        return []
+    cleared: List[Tuple[float, float]] = []
+    for (x0, z0), (x1, z1) in _known_cuts(settings, external):
+        if abs(z1 - z0) <= 1e-9:
+            continue
+        a, b = sorted((z0, z1))
+        xa_, xb_ = (x0, x1) if z0 <= z1 else (x1, x0)
+        if not outside(xa_) and not outside(xb_):
+            cleared.append((a, b))
+            continue
+        if outside(xa_) and outside(xb_):
+            continue
+        z_cross = a + (b - a) * (limit - xa_) / (xb_ - xa_)
+        cleared.append((a, z_cross) if not outside(xa_) else (z_cross, b))
+    cleared.sort()
+    result: List[Tuple[float, float]] = []
+    cursor = lo
+    for a, b in cleared:
+        if b < cursor - 1e-9:
+            continue
+        if a > cursor + 1e-9:
+            result.append((cursor, min(a, hi)))
+        cursor = max(cursor, b)
+        if cursor >= hi:
+            break
+    if cursor < hi - 1e-9:
+        result.append((cursor, hi))
+    return [(a, b) for a, b in result if b > a + 1e-9 and a < hi + 1e-9]
+
+
+def material_profile_pieces(settings: Optional[Dict[str, object]], external: bool, stock_x: float,
+                            z_from: float, z_to: float) -> List[Tuple[float, float, float, float]]:
+    """Exakt (2026-10-18, 18H): die Materialoberflaeche wie `known_material_x` in [z_from, z_to] als lineare Stuecke
+    (z0, x0, z1, x1), Z aufsteigend. Die Oberflaeche ist die Huelle (aussen kleinster, innen groesster Durchmesser)
+    aus Rohmass und jeder Vorschubstrecke, die z ueberdeckt; zwischen allen Streckenenden und allen Schnittpunkten
+    zweier Strecken ist dieselbe Strecke massgebend - die Stuecke sind deshalb exakt linear, nichts wird abgetastet.
+    An Streckenenden darf die Oberflaeche springen (Stufe); die Stuecke sind dort offen. Ausserhalb des Rohteils
+    (za/zi) kein Stueck - dort steht kein Material."""
+    settings = settings or {}
+    lo, hi = sorted((float(z_from), float(z_to)))
+    za = float_or_none(settings.get("za"))
+    zi = float_or_none(settings.get("zi"))
+    if za is not None and zi is not None:
+        s_lo, s_hi = sorted((za, zi))
+        lo, hi = max(lo, s_lo), min(hi, s_hi)
+    if hi <= lo + 1e-12:
+        return []
+    sign = 1.0 if external else -1.0
+    # (z_a, z_b, x bei z_a, Steigung); das Rohmass gilt ueberall
+    lines: List[Tuple[float, float, float, float]] = [(lo, hi, float(stock_x), 0.0)]
+    for (x0, z0), (x1, z1) in _known_cuts(settings, external):
+        if abs(z1 - z0) <= 1e-9:
+            continue
+        a, b = sorted((z0, z1))
+        if b < lo - 1e-9 or a > hi + 1e-9:
+            continue
+        slope = (x1 - x0) / (z1 - z0)
+        lines.append((a, b, x0 + slope * (a - z0), slope))
+    marks = {lo, hi}
+    for a, b, _x, _s in lines:
+        marks.update(z for z in (a, b) if lo < z < hi)
+    for i, (a1, b1, x1, s1) in enumerate(lines):
+        for a2, b2, x2, s2 in lines[i + 1:]:
+            if abs(s1 - s2) <= 1e-12:
+                continue
+            z = (x2 - s2 * a2 - x1 + s1 * a1) / (s1 - s2)
+            if max(a1, a2, lo) < z < min(b1, b2, hi):
+                marks.add(z)
+    ordered = sorted(marks)
+    pieces: List[Tuple[float, float, float, float]] = []
+    for p, q in zip(ordered, ordered[1:]):
+        if q - p <= 1e-12:
+            continue
+        mid = 0.5 * (p + q)
+        a, _b, x, s = min((line for line in lines if line[0] - 1e-9 <= mid <= line[1] + 1e-9),
+                          key=lambda line: sign * (line[2] + line[3] * (mid - line[0])))
+        pieces.append((p, x + s * (p - a), q, x + s * (q - a)))
+    return pieces
 
 
 def _known_cuts(settings: Dict[str, object], external: bool) -> List[Tuple[Point, Point]]:
@@ -3291,21 +3392,10 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     rough_path = path
     feature_path: List[Point] = []
     relief_mode = normalize_relief_mode(p.get("undercut_mode"))
-    manual_reliefs: List[List[Point]] = []
     if contour_variants:
         finish_path = contour_variants["finish_points"] or finish_path
         rough_path = contour_variants["rough_points"] or finish_path
         feature_path = contour_variants["feature_points"] or []
-        # Manueller Segment-Freistich (2026-09-30): ein Rechteck mit radialen
-        # Waenden kann kein Drehmeissel abfahren (Nebenschneide kollidiert).
-        # Er wird als Einstich mit der tatsaechlichen Plattenbreite gestochen;
-        # die Schlichtkontur laeuft ueber die Freistichoeffnung. Automatische
-        # DIN-76-Freistiche (Gewinde) bleiben Kontur.
-        if relief_mode != "ignore":
-            manual_reliefs = [list(g) for g in (contour_variants.get("manual_relief_groups") or [])]
-        if manual_reliefs:
-            finish_path = contour_variants["finish_points_without_manual_reliefs"] or finish_path
-            feature_path = contour_variants["auto_feature_points"] or []
     elif path and isinstance(path[0], dict):
         finish_path = primitive_to_points(path) or []
         rough_path = finish_path
@@ -3381,8 +3471,9 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
                                             use_orientation=False)
                 if tool_info is not None else None)
         if body is not None:
-            raise LocalizedValueError("message.abspanen.tool_cuts_into_body", tool=tool_num,
-                                      front=body["front"], back=body["back"])
+            gate_unverified(settings, "message.abspanen.tool_cuts_into_body", tool=tool_num,
+                            skipped=("insert_body_clearance",), reason=REASON_CONFLICT, tool_info=tool_info,
+                            front=body["front"], back=body["back"])
         allow_undercut = bool(p.get("allow_undercut", False))
         if not allow_undercut:
             _reject_roughing_undercut(rough_contour_path, external=side_idx == 0)
@@ -3501,14 +3592,13 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     contour_sub_num = contour_subs.get(contour_name) if contour_name else None
     primitives = p.get("_primitives")
     if contour_variants:
-        primitives = (contour_variants["finish_primitives_without_manual_reliefs"] if manual_reliefs
-                      else contour_variants["finish_primitives"])
+        primitives = contour_variants["finish_primitives"]
         # Die global vorab allokierte Kontur-Subroutine enthaelt immer die
         # Fertigkontur. Fuer ignore/finish_only/separate muss ein G71/G72 aber
         # die relief-freie Schruppkontur bekommen; bei full ist ein Zyklus mit
         # dem U-foermigen Freistich nicht LinuxCNC-monoton. Deshalb wird die
         # passende lokale Subroutine erzeugt bzw. der Zyklus unten verworfen.
-        if feature_path or manual_reliefs:
+        if feature_path:
             contour_sub_num = None
 
     lines.append(f"({gcode_comment('gcode.comment.strategy', lang, strategy=strategy_code or gcode_comment('gcode.comment.strategy_manual', lang))})")
@@ -3736,6 +3826,11 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         # Materialstand nach dem Schruppen bereits sehen, F3). G71/G72
         # schruppen bis auf ihr Profil plus D.
         cuts = _feed_segments(lines[roughing_section_start:])
+        if strategy_code == "parallel_x" and cycle_plan is None and external:
+            # Ausgeschriebenes Planschruppen aussen (2026-10-18): die Zuege sind radial (ohne Z-Ausdehnung) und blieben
+            # im Materialstand unsichtbar - dort galt weiter das Rohmass. Jeder Zug raeumt das Band bis zur vorigen
+            # Ebene. Innen bleibt es bei der konservativen Annahme (Folgestep faehrt ab der Bohrung an, 2026-10-05).
+            cuts.extend(_radial_pass_bands(cuts, external, float_or_none((settings or {}).get("za"))))
         # Zyklus (2026-10-08): die tatsaechliche Bahn des Profilgangs - das um
         # D aequidistant versetzte, verlaengerte Zyklusprofil (`_cycle_envelope`),
         # nicht mehr die Kontur um (X-Aufmass, D) verschoben: an Kegeln und
@@ -3755,12 +3850,6 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     relief_tool_changed = False
     if relief_mode == "separate" and feature_path:
         _emit_relief_pass(lines, feature_path, feed, safe_z, settings, tool_num, spindle, p)
-        relief_tool_changed = True
-    if relief_mode == "separate" and manual_reliefs:
-        _emit_manual_relief_grooves(lines, manual_reliefs, settings, p, external=external, safe_z=safe_z,
-                                    tool=get_tool_number({"tool": p.get("undercut_tool", tool_num) or tool_num}),
-                                    spindle=float(p.get("undercut_spindle", spindle) or spindle),
-                                    feed=float(p.get("undercut_feed", feed) or feed))
         relief_tool_changed = True
     if relief_tool_changed and mode_idx in (1, 2) and get_tool_number({"tool": p.get("undercut_tool", tool_num) or tool_num}) != tool_num:
         # Nach dem separaten Freistich mit eigenem Werkzeug schlichtet wieder
@@ -3843,11 +3932,11 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
             found = None if finish_wedge is None else wedge_clearance_violation(
                 finish_check_points, external, finish_wedge, z_range=(region["z_back"], region["z_front"]))
             if found is not None:
-                raise LocalizedValueError(
-                    _preclear_fit_key(found), tool=tool_num,
-                    z_front=region["z_front"], z_back=region["z_back"], x_material=region["x_material"],
-                    x_finish=region["x_finish"], x=found["x"], z=found["z"],
-                    needed=abs(found["needed"]), available=abs(found["available"]))
+                gate_unverified(settings, _preclear_fit_key(found), tool=tool_num, skipped=("undercut_fit",),
+                                reason=REASON_CONFLICT, tool_info=tool_info,
+                                z_front=region["z_front"], z_back=region["z_back"], x_material=region["x_material"],
+                                x_finish=region["x_finish"], x=found["x"], z=found["z"],
+                                needed=abs(found["needed"]), available=abs(found["available"]))
         _reject_nose_outside_cutting_side(settings, tool_num, external)
         raw_preclear = p.get("preclear_depth")
         preclear_depth = None if raw_preclear in (None, "") else finite_float(raw_preclear, "ABSPANEN preclear_depth")
@@ -3874,7 +3963,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     # entlang der ganzen Schlichtkontur frei bleiben (s. o.).
     if (mode_idx in (1, 2) and finish_wedge is not None and finish_check_points
             and z_monotonic_front_to_back(finish_check_points)):
-        _reject_tool_clearance(finish_check_points, external, finish_wedge, tool_num)
+        _reject_tool_clearance(finish_check_points, external, finish_wedge, tool_num, settings)
     can_reuse_cycle_sub = (
         not preclear
         and mode_idx == 1
@@ -4051,8 +4140,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         for segment in lead_in + lead_out:
             validate_chuck_segment(settings, segment["p1"], segment["p2"])
         if contour_variants and relief_mode != "ignore":
-            finish_primitives = (contour_variants["finish_primitives_without_manual_reliefs"] if manual_reliefs
-                                 else contour_variants["finish_primitives"]) or []
+            finish_primitives = contour_variants["finish_primitives"] or []
             finish_primitives = _reachable_fillets(lines, finish_primitives, exit_line_index, compensation_command,
                                                    tool_info, lang, external)
             _emit_finish_primitives(lines, lead_in + list(finish_primitives) + lead_out, feed=feed,
@@ -4184,15 +4272,15 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         # Schlichtstep derselben Kontur wurde sonst abgelehnt bzw. raeumte
         # bereits Geraeumtes erneut vor. Geschlichtet ist genau die
         # Schlichtkontur dieses Steps (ohne Freistich bei "Ignorieren").
+        finish_cuts = _feed_segments(lines[roughing_section_start:])
+        if any(line.startswith("G70 ") for line in lines[roughing_section_start:]):
+            # G70 faehrt die Schlichtkontur im Unterprogramm - keine G1-Zeilen hier; ohne diese Strecken blieb das
+            # Schlichtaufmass im Materialstand stehen (2026-10-18, z. B. Ø30,2 statt Ø30,0 nach G71 + G70).
+            finish_cuts = finish_cuts + list(zip(finish_check_points, finish_check_points[1:]))
         _record_roughed_material(
             settings, material_key if material_key is not None else ("", external, id(p)),
-            base=finish_check_points, cuts=_feed_segments(lines[roughing_section_start:]), allow=(0.0, 0.0),
+            base=finish_check_points, cuts=finish_cuts, allow=(0.0, 0.0),
         )["finished"] = True
-    if manual_reliefs and relief_mode in ("finish_only", "full") and mode_idx in (1, 2):
-        # Der Freistich gehoert zur Fertigkontur: gestochen mit dem Werkzeug
-        # des Steps, das dann ein Stechwerkzeug mit bekannter Breite sein muss.
-        _emit_manual_relief_grooves(lines, manual_reliefs, settings, p, external=external, safe_z=safe_z,
-                                    tool=tool_num, spindle=spindle, feed=feed)
     if not external:
         through = internal_motion_through_material(
             settings, list(approach_moves) + _motion_segments(lines[motion_start:], motion_from), prior_cuts,

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from .contour_features import primitive_to_points, segment_feature
+from .din76_undercut import Din76Error
+from .gcode_utils import LocalizedValueError
 from .nc_arc import primitive_arc_problem
-from .presets import get_din_relief_preset
+from .presets.din_relief_presets import preset_thread_size
+from .undercut_feature import basic_profile, din76_feature
+from .undercut_fit import fit_din76, fit_thread_relief
 
 
 def _is_internal(value: object) -> bool:
@@ -16,60 +21,235 @@ def _is_left_hand(value: object) -> bool:
     return str(value or "").strip().lower() in ("1", "left", "links", "lh")
 
 
-def thread_relief_spec(thread_params: Dict[str, object]) -> Dict[str, object] | None:
-    """Return the contour feature derived from an automatic DIN-76 thread relief.
+# Gewindefreistich (19I-4): der Anwender waehlt nur Kein / Normal / Kurz; die DIN-76-Form (aussen A/B, innen C/D) und
+# die ganze Geometrie kommen aus `undercut_feature.din76_feature` - es gibt keine zweite Freistichberechnung.
+RELIEF_OFF = "off"
+RELIEF_NORMAL = "normal"
+RELIEF_SHORT = "short"
+RELIEF_UNDECIDED = "undecided"          # altes Projekt mit unbekannter Einstellung: Anwender muss waehlen, NC gesperrt
+RELIEF_MODES = (RELIEF_OFF, RELIEF_NORMAL, RELIEF_SHORT)
+SURFACE_NOMINAL_MODE = "nominal"
+SURFACE_ACTUAL_MODE = "actual"
+_RELIEF_OFF_VALUES = ("", "off", "aus", "none", "kein", "0", "false")
+_RELIEF_LEGACY_ON = ("suggest", "suggest_din_relief", "auto", "automatic")      # bis Format 5: immer die Normalform
 
-    ``thread_overlap`` deliberately positions the G76 endpoint *inside* the
-    relief.  The geometry is therefore tied to the thread, never to the end
-    of an arbitrary contour segment.
-    """
-    mode = str(thread_params.get("relief_mode", "off") or "off").strip().lower()
-    if mode not in ("suggest", "suggest_din_relief", "automatic", "auto"):
+
+def normalize_thread_relief_mode(value: object) -> str:
+    """Einzige Abbildung der gespeicherten/angezeigten Freistichwahl auf off/normal/short/undecided. Die alten Werte
+    ("suggest", "suggest_din_relief", "auto", "automatic") waren die Normalform (die kurze Form wurde nur ersatzweise
+    gewaehlt); alles Unbekannte ist `undecided` und wird nie geraten."""
+    if value is None or isinstance(value, bool):
+        return RELIEF_OFF if not value else RELIEF_UNDECIDED
+    text = str(value).strip().lower()
+    if text in _RELIEF_OFF_VALUES:
+        return RELIEF_OFF
+    if text in (RELIEF_NORMAL, "standard", "normal"):
+        return RELIEF_NORMAL
+    if text in (RELIEF_SHORT, "kurz"):
+        return RELIEF_SHORT
+    if text in _RELIEF_LEGACY_ON:
+        return RELIEF_NORMAL
+    return RELIEF_UNDECIDED
+
+
+def normalize_relief_surface(value: object) -> str:
+    return SURFACE_ACTUAL_MODE if str(value or "").strip().lower() in ("actual", "bore", "ist") else SURFACE_NOMINAL_MODE
+
+
+def _thread_is_metric(thread_params: Dict[str, object]) -> bool:
+    standard = thread_params.get("standard")
+    profile = str(standard.get("profile") or "metric").strip().lower() if isinstance(standard, dict) else "metric"
+    return profile != "tr"
+
+
+def relief_source_spec(op: object) -> Dict[str, object] | None:
+    """Freistich-Vorlage eines Steps (Gewinde; spaeter auch der Reiter "Freistich") oder None."""
+    op_type = getattr(op, "op_type", "")
+    params = getattr(op, "params", None) or {}
+    if op_type == "thread":
+        return thread_relief_spec(params)
+    if op_type == "relief":
+        return relief_op_spec(params)
+    return None
+
+
+def thread_bore_range(diameter: float, pitch: float) -> Tuple[float, float] | None:
+    """Zulaessige reale Bohrung eines Innengewindes: D1 (ISO 724, Nennmass) bis D1 + TD1 (6H, `_MINOR_TOL_6H`, ISO 965-1
+    - die im Projekt bereits verwendete Tabelle; Steigungen unter 0,5 mm stehen dort nicht). None, wenn nicht belegbar."""
+    if pitch < _MINOR_TOL_6H[0][0] - 1e-9:
+        return None
+    d1 = basic_profile(diameter, pitch).minor_internal
+    return d1, d1 + _minor_tol(pitch)
+
+
+def thread_relief_spec(thread_params: Dict[str, object]) -> Dict[str, object] | None:
+    """Freistich-Vorlage eines Gewinde-Steps (None bei "Kein Freistich"). Die Vorlage tragt Form, Masse und die Lage von
+    Gewindestart und -ende; die STIRN (Schulter) steht erst fest, wenn eine Kontur zugeordnet ist
+    (`thread_relief_for_contour`) - das G76-Ende bleibt die Eingabe des Anwenders und wird nie aus Normmassen abgeleitet.
+    `entry_z`/`exit_z` sind hier nur der erwartete Bereich ab dem Gewindeende (fuer Meldungen)."""
+    mode = normalize_thread_relief_mode(thread_params.get("relief_mode", RELIEF_OFF))
+    if mode in (RELIEF_OFF, RELIEF_UNDECIDED):
         return None
     try:
         diameter = float(thread_params.get("major_diameter", 0.0) or 0.0)
+        pitch = float(thread_params.get("pitch", 0.0) or 0.0)
         length = abs(float(thread_params.get("length", 0.0) or 0.0))
         start_z = float(thread_params.get("thread_start_z", 0.0) or 0.0)
     except (TypeError, ValueError) as exc:
         raise ValueError("Automatischer DIN-Freistich: Gewindedaten sind ungueltig.") from exc
-    size = f"M{diameter:g}"
+    if not _thread_is_metric(thread_params):
+        raise LocalizedValueError("message.relief.profile_unsupported")
     internal = _is_internal(thread_params.get("orientation", 0))
-    preset = get_din_relief_preset(size, internal=internal)
-    if preset is None:
-        raise ValueError(f"Automatischer DIN-Freistich: kein DIN-76-Datensatz fuer {size} vorhanden.")
-    overlap = float(preset.get("thread_overlap", 0.0) or 0.0)
-    width = float(preset.get("width", 0.0) or 0.0)
-    depth = float(preset.get("depth", 0.0) or 0.0)
-    if overlap <= 0.0 or width <= 0.0 or depth <= 0.0:
-        raise ValueError(f"Automatischer DIN-Freistich: unvollstaendige DIN-76-Daten fuer {size}.")
-    if overlap > length + 1e-9:
-        raise ValueError(
-            f"Freistich DIN 76 {size}: Gewindeueberdeckung f={overlap:.3f}mm "
-            f"ist laenger als die Gewindelaenge {length:.3f}mm."
-        )
-    z_dir = 1.0 if _is_left_hand(thread_params.get("hand", 0)) else -1.0
-    end_z = start_z + z_dir * length
-    entry_z = end_z - z_dir * overlap
-    exit_z = entry_z + z_dir * width
+    short = mode == RELIEF_SHORT
+    travel = 1.0 if _is_left_hand(thread_params.get("hand", 0)) else -1.0
+    end_z = start_z + travel * length
+    try:
+        probe = din76_feature(diameter, pitch, internal=internal, short=short, face_z=end_z, direction=-travel)
+    except Din76Error as exc:
+        raise LocalizedValueError("message.relief.invalid", detail=str(exc)) from exc
+    extent = abs(probe.z_extent[1] - probe.face_z)
     return {
         "feature_type": "din_relief",
         "source": "thread_auto",
-        "thread_size": size,
-        "norm": str(thread_params.get("relief_norm", "DIN 76-A") or "DIN 76-A"),
+        "mode": mode,
+        "thread_size": f"M{diameter:g}x{pitch:g}",
+        "norm": f"DIN 76-1 {probe.form}",
+        "form": probe.form,
         "internal": internal,
+        "short": short,
         "diameter": diameter,
-        "width": width,
-        "bottom_width": float(preset.get("bottom_width", 0.0) or 0.0),
-        "short_width": float(preset.get("short_width", 0.0) or 0.0),
-        "short_bottom_width": float(preset.get("short_bottom_width", 0.0) or 0.0),
-        "variant": "standard",
-        "depth": depth,
-        "radius": float(preset.get("radius", 0.0) or 0.0),
-        "thread_overlap": overlap,
-        "entry_z": entry_z,
-        "exit_z": exit_z,
-        "_pitch": float(preset.get("pitch", 0.0) or 0.0),
+        "pitch": pitch,
+        "width": extent,
+        "depth": abs(diameter - probe.undercut.dg) / 2.0,
+        "variant": "short" if short else "standard",
+        "surface": normalize_relief_surface(thread_params.get("relief_surface")),
+        "thread_overlap": None,
+        "entry_z": end_z,
+        "exit_z": end_z + travel * extent,
+        "_thread_start_z": start_z,
+        "_thread_end_z": end_z,
+        "_travel": travel,
+        "_pitch": pitch,
     }
+
+
+def _relief_direction(value: object) -> float:
+    """Richtung Stirn -> Gewinde des Reiters "Freistich": "plus" (Gewinde bei groesserem Z) / "minus"; Zahlen -1/+1."""
+    text = str(value if value is not None else "plus").strip().lower()
+    return -1.0 if text in ("minus", "-", "-1", "-1.0") else 1.0
+
+
+def _relief_template(diameter: float, pitch: float, internal: bool, short: bool, face_z: float, way: float,
+                     bore: float, mode: str, source: str) -> Dict[str, object]:
+    """Vorlage eines frei platzierten Freistichs (Reiter "Freistich" und Konturmerkmal): Stirn `face_z`, `way` = Richtung
+    Stirn -> Gewinde, alle Normmasse aus `din76_feature`. `bore` > 0 waehlt ausdruecklich die tatsaechliche Bohrung (nur
+    innen) statt des Normmasses D1."""
+    try:
+        probe = din76_feature(diameter, pitch, internal=internal, short=short, face_z=face_z, direction=way,
+                              bore_diameter=bore if bore > 0.0 else None)
+    except Din76Error as exc:
+        raise LocalizedValueError("message.relief.invalid", detail=str(exc)) from exc
+    extent = abs(probe.z_extent[1] - probe.face_z)
+    return {
+        "feature_type": "din_relief",
+        "source": "thread_auto",
+        "_source": "relief",
+        "_origin": source,
+        "mode": mode,
+        "thread_size": f"M{diameter:g}x{pitch:g}",
+        "norm": f"DIN 76-1 {probe.form}",
+        "form": probe.form,
+        "internal": internal,
+        "short": short,
+        "diameter": diameter,
+        "pitch": pitch,
+        "width": extent,
+        "depth": abs(diameter - probe.undercut.dg) / 2.0,
+        "variant": "short" if short else "standard",
+        "surface": SURFACE_ACTUAL_MODE if bore > 0.0 else SURFACE_NOMINAL_MODE,
+        "bore_diameter": bore if bore > 0.0 else None,
+        "face_z": face_z,
+        "_direction": way,
+        "thread_overlap": None,
+        "entry_z": probe.z_extent[1],
+        "exit_z": face_z,
+        "_pitch": pitch,
+    }
+
+
+def relief_op_spec(params: Dict[str, object]) -> Dict[str, object] | None:
+    """Freistich-Vorlage des Reiters "Freistich" (19I-4): wie beim Gewinde nur Normal / Kurz, alle Normmasse aus
+    `din76_feature`. Die Stirn (Schulter) ist hier eine Eingabe (`face_z`), die Richtung Stirn -> Gewinde ebenso;
+    die Zuordnung zur Kontur und die Bauraumpruefung sind dieselben wie beim Gewindereiter. `bore_diameter` > 0 waehlt
+    ausdruecklich die tatsaechliche Bohrung (nur innen) statt des Normmasses D1; 0 = Normmass."""
+    mode = normalize_thread_relief_mode(params.get("relief_mode", RELIEF_NORMAL))
+    if mode in (RELIEF_OFF, RELIEF_UNDECIDED):
+        return None
+    try:
+        diameter = float(params.get("major_diameter", 0.0) or 0.0)
+        pitch = float(params.get("pitch", 0.0) or 0.0)
+        face_z = float(params.get("face_z", 0.0) or 0.0)
+        bore = float(params.get("bore_diameter", 0.0) or 0.0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Freistich: Eingabedaten sind ungueltig.") from exc
+    return _relief_template(diameter, pitch, _is_internal(params.get("orientation", 0)), mode == RELIEF_SHORT, face_z,
+                            _relief_direction(params.get("direction")), bore, mode, "relief")
+
+
+_THREAD_SIZE = re.compile(r"^M(\d+(?:\.\d+)?)(?:X(\d+(?:\.\d+)?))?$")
+
+
+def thread_size_values(size: object) -> Tuple[float, float] | None:
+    """(Nenndurchmesser, Steigung) aus "M12" (Regelgewinde der DIN-76-Tabelle) bzw. "M12x1.25"; sonst None."""
+    text = str(size or "").strip().upper().replace(",", ".")
+    match = _THREAD_SIZE.match(text)
+    if match is None:
+        return None
+    if match.group(2):
+        return float(match.group(1)), float(match.group(2))
+    return preset_thread_size(text)
+
+
+def contour_relief_mode(feature: Dict[str, object]) -> str:
+    """Form des Kontur-Freistichs: Kein / Normal / Kurz. Ohne gespeicherte Wahl (aelteres Programm, nie entschieden)
+    ist sie "undecided" - LES nimmt keine Form an."""
+    raw = feature.get("relief_mode")
+    return RELIEF_UNDECIDED if raw in (None, "") else normalize_thread_relief_mode(raw)
+
+
+def contour_relief_spec(feature: Dict[str, object], p_prev: Tuple[float, float], p_anchor: Tuple[float, float],
+                        anchor: str) -> Tuple[Dict[str, object] | None, Dict[str, object] | None]:
+    """(Vorlage, Problem) eines manuellen Konturmerkmals `din_relief` am Segment p_prev -> p_anchor. Das Segment ist die
+    Gewindeoberflaeche; die Stirn liegt an seinem Ende (`anchor` "end") bzw. Anfang ("start"), der Freistich reicht
+    von dort ueber das Segment zurueck. Die Geometrie kommt ausschliesslich aus `din76_feature`; ob die Kontur dort eine
+    Schulter hat und der Platz reicht, prueft `undercut_fit` an der Werkstueckkontur. Problem = `{"key", "params"}`
+    (Entscheidung noetig bzw. Eingabe unvollstaendig); Vorlage None und Problem None = Merkmal ausgeschaltet."""
+    size = str(feature.get("thread_size") or "")
+    base = {"size": size}
+    mode = contour_relief_mode(feature)
+    if mode == RELIEF_OFF:
+        return None, None
+    if mode == RELIEF_UNDECIDED:
+        return None, {"key": "message.relief.contour_undecided", "params": base}
+    values = thread_size_values(size)
+    if values is None:
+        return None, {"key": "message.relief.contour_size", "params": base}
+    dz = float(p_anchor[1]) - float(p_prev[1])
+    if abs(dz) <= 1e-9 or abs(float(p_anchor[0]) - float(p_prev[0])) > 1e-9:
+        return None, {"key": "message.relief.contour_segment", "params": base}
+    travel = 1.0 if dz > 0.0 else -1.0
+    if anchor == "start":
+        face_z, way = float(p_prev[1]), travel
+    else:
+        face_z, way = float(p_anchor[1]), -travel
+    internal = bool(feature.get("internal")) or str(feature.get("side") or "").strip().lower() in ("innen", "internal", "inner")
+    try:
+        bore = float(feature.get("bore_diameter") or 0.0) if internal else 0.0
+    except (TypeError, ValueError):
+        return None, {"key": "message.relief.contour_size", "params": base}
+    spec = _relief_template(values[0], values[1], internal, mode == RELIEF_SHORT, face_z, way, bore, mode, "contour")
+    spec["thread_size"] = size.strip().upper()
+    return spec, None
 
 
 def thread_core_diameter(feature: Dict[str, object], thread_op: object) -> float | None:
@@ -90,12 +270,16 @@ def thread_core_diameter(feature: Dict[str, object], thread_op: object) -> float
     standard = params.get("standard")
     if isinstance(standard, dict):
         profile = str(standard.get("profile") or "metric").strip().lower()
-    # Kern-Ø aus der Norm; D1 = D - 1,0825*P (metrisch), D - P (Trapez radial).
-    core_depth = 1.082532 * pitch if profile != "tr" else 2.0 * 0.5 * pitch
     try:
-        return float(feature["diameter"]) - core_depth
+        diameter = float(feature["diameter"])
     except (KeyError, TypeError, ValueError):
         return None
+    if profile != "tr":
+        try:
+            return basic_profile(diameter, pitch).minor_internal      # ISO 724: D1 = D - 5/4 H
+        except Din76Error:
+            return None
+    return diameter - 2.0 * 0.5 * pitch                                # Trapez: D - P (radial P/2)
 
 
 # ISO 965-1, Toleranzgrad 6 (6H): Toleranz des Kerndurchmessers von
@@ -135,67 +319,234 @@ def build_contour_path(params) -> list:
     return variants["finish_primitives"]
 
 
-def contour_supports_thread_relief(params: Dict[str, object], feature: Dict[str, object],
-                                   *, anchor: str = "nominal",
-                                   core_diameter: float | None = None) -> bool:
-    """Whether a contour has the complete cylindrical span required by feature.
-    anchor "nominal": Strecke auf dem Nenndurchmesser (aussen). "core": Strecke
-    auf dem Kerndurchmesser (innen, F4) - benoetigt core_diameter."""
-    probe_feature = dict(feature, _anchor=anchor)
-    if core_diameter is not None:
-        probe_feature["_core_diameter"] = core_diameter
-    probe = dict(params or {})
-    probe["auto_thread_reliefs"] = [probe_feature]
+def _bind(feature: Dict[str, object], result) -> Dict[str, object]:
+    """Gebundene Vorlage aus einem freigegebenen Pruefergebnis: Stirn, Flankenende, Ueberdeckung und die Parameter,
+    mit denen `_splice_thread_relief` dieselbe DIN-Kontur neu aufbaut."""
+    f = result.feature
+    bound = dict(feature)
+    bound.update({
+        "face_z": f.face_z, "entry_z": f.z_extent[1], "exit_z": f.face_z, "thread_overlap": result.thread_overlap_mm,
+        "relief_needed": result.relief_needed, "form": f.form,
+        "_din76": {"diameter": f.diameter, "pitch": f.pitch, "internal": f.internal, "short": f.short,
+                   "face_z": f.face_z, "direction": f.direction,
+                   "bore_diameter": f.surface_used if f.surface_source == "actual" else None},
+        "_source_feature_id": id(feature),
+    })
+    return bound
+
+
+def thread_relief_binding(params: Dict[str, object], feature: Dict[str, object], thread_op: object):
+    """Ordnet die Freistich-Vorlage einer Kontur zu: (gebundene Vorlage oder None, `FitResult`). Gewinde: die Stirn ist
+    die erste echte Schulter der Werkstueckkontur ab dem Gewindeende in Gewindrichtung (`undercut_fit.fit_thread_relief`);
+    Reiter "Freistich": die Stirn ist die Eingabe (`fit_din76`). Die gebundene Vorlage kommt nur bei passender, fahrbarer
+    Geometrie (oder wenn das Werkstueck dort schon tiefer ist - `relief_needed` False). Jede andere Lage liefert das
+    Pruefergebnis mit Konflikten bzw. Vorschlaegen, nie eine angepasste Geometrie. Ohne Kontur: (None, None)."""
+    probe = {key: value for key, value in dict(params or {}).items() if key != "auto_thread_reliefs"}
     variants = build_contour_variants(probe)
-    return any(item.get("source") == "thread_auto" for item in variants["feature_primitives"])
-
-
-def select_thread_relief_for_contour(params: Dict[str, object], feature: Dict[str, object],
-                                     *, anchor: str = "nominal",
-                                     core_diameter: float | None = None) -> Dict[str, object] | None:
-    """Select the DIN long form, or its valid short form, for this contour.
-    Das Ergebnis traegt den Anker, damit build_contour_variants beim Splice
-    denselben verwendet. _source_feature_id verweist auf das Original (F4)."""
-    def _tagged(f: Dict[str, object]) -> Dict[str, object]:
-        tagged = dict(f, _anchor=anchor, _source_feature_id=id(feature))
-        if core_diameter is not None:
-            tagged["_core_diameter"] = core_diameter
-        return tagged
-
-    if contour_supports_thread_relief(params, feature, anchor=anchor, core_diameter=core_diameter):
-        return _tagged(feature)
+    contour = variants["workpiece_primitives"]            # Werkstueckkontur ohne jeden Freistich
+    if not contour:
+        return None, None
+    internal = bool(feature.get("internal"))
+    diameter, pitch = float(feature["diameter"]), float(feature["pitch"])
+    bore_range = thread_bore_range(diameter, pitch) if internal else None
+    if feature.get("_source") == "relief":
+        try:
+            result = fit_din76(contour, diameter=diameter, pitch=pitch, internal=internal, short=bool(feature.get("short")),
+                               face_z=float(feature["face_z"]), direction=float(feature["_direction"]),
+                               bore_diameter=feature.get("bore_diameter"), bore_range=bore_range)
+        except Din76Error as exc:
+            raise LocalizedValueError("message.relief.invalid", detail=str(exc)) from exc
+        return (_bind(feature, result) if result.releasable else None), result
+    thread = (float(feature["_thread_start_z"]), float(feature["_thread_end_z"]))
+    common = dict(diameter=diameter, pitch=pitch, internal=internal, short=bool(feature.get("short")), thread=thread)
+    bore = None
+    if internal and feature.get("surface") == SURFACE_ACTUAL_MODE:
+        # Der Anwender hat die reale Bohrung als Oberflaeche gewaehlt: gemessen an der Kontur, Toleranzbereich 6H
+        first = fit_thread_relief(contour, with_candidates=False, **common)
+        offset = next((c for c in first.conflicts if c.kind == "surface_offset"), None)
+        bore = offset.detail["contour_surface"] if offset is not None else first.contour_surface
     try:
-        short_width = float(feature.get("short_width", 0.0) or 0.0)
-        width = float(feature["width"])
-        entry_z = float(feature["entry_z"])
-        exit_z = float(feature["exit_z"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    if short_width <= 0.0 or short_width >= width - 1e-9:
-        return None
-    short_feature = dict(feature)
-    short_feature["width"] = short_width
-    short_feature["bottom_width"] = float(feature.get("short_bottom_width", 0.0) or 0.0)
-    short_feature["exit_z"] = entry_z + (1.0 if exit_z >= entry_z else -1.0) * short_width
-    short_feature["variant"] = "short"
-    return _tagged(short_feature) if contour_supports_thread_relief(params, short_feature, anchor=anchor,
-                                                                    core_diameter=core_diameter) else None
+        result = fit_thread_relief(contour, bore_diameter=bore, bore_range=bore_range, with_candidates=True, **common)
+    except Din76Error:
+        # gewaehlte tatsaechliche Bohrung ausserhalb des Gewindes (<= 0 oder >= Nenn-Ø): nicht verwendbar - es bleibt
+        # beim Befund gegen das Normmass (Oberflaechenversatz), ohne Vorschlag
+        return None, fit_thread_relief(contour, with_candidates=False, **common)
+    return (_bind(feature, result) if result.releasable else None), result
+
+
+def contour_relief_problems(params: Dict[str, object]) -> List[Dict[str, object]]:
+    """Alle nicht freigegebenen manuellen Freistich-Merkmale einer Kontur: `{"index", "feature", "key", "params"}` je
+    Merkmal mit offener Entscheidung, unvollstaendiger Eingabe, Konflikt oder nicht bewertbarer Geometrie. Leer = alle
+    freigegeben (oder keine vorhanden). Einzige Quelle fuer Erzeugung (Sperre) und Programmpruefung (Meldung)."""
+    if not (params or {}).get("segments"):
+        return []
+    found = []
+    for entry in build_contour_variants(params)["contour_relief_checks"]:
+        problem = entry.get("problem")
+        if problem is not None:
+            found.append({"index": entry["index"], "feature": entry["feature"], "key": problem["key"],
+                          "params": dict(problem["params"])})
+    return found
+
+
+_FIT_RANK = {"CONFLICT": 3, "OK": 2, "UNVERIFIABLE": 1}
+
+
+def relief_fit_rank(fit) -> int:
+    """Welches Pruefergebnis eines nicht zugeordneten Freistichs gemeldet wird: eines mit gefundener Schulter (Konflikt
+    oder nicht fahrbar) vor einem ohne Schulter, das zu einer fremden Kontur gehoert (`no_shoulder_found`)."""
+    if fit is None:
+        return 0
+    if fit.status == "UNVERIFIABLE" and fit.unverifiable == ("no_shoulder_found",):
+        return 1
+    return _FIT_RANK.get(fit.status, 1) + 1
+
+
+def relief_unassigned_problem(feature: Dict[str, object], thread_op: object) -> Dict[str, object]:
+    """Meldung fuer einen Freistich, der zu keiner Kontur passt (seitenrichtig: innen liegt die Bohrung auf dem Kern-Ø,
+    nicht auf dem Nenn-Ø) - Schluessel und Werte, ID-only."""
+    z_from, z_to = sorted((float(feature["entry_z"]), float(feature["exit_z"])), reverse=True)
+    size, diameter = str(feature["thread_size"]), float(feature["diameter"])
+    if feature.get("_source") == "relief":
+        key = "message.relief.unassigned_internal" if feature.get("internal") else "message.relief.unassigned_external"
+        return {"key": key, "params": dict(size=size, diameter=diameter, z_from=z_from, z_to=z_to)}
+    if feature.get("internal"):
+        core = thread_core_diameter(feature, thread_op)
+        return {"key": "message.thread.din_relief_unassigned_internal",
+                "params": dict(size=size, core=round(core or 0.0, 3), diameter=diameter, z_from=z_from, z_to=z_to)}
+    return {"key": "message.thread.din_relief_unassigned_external",
+            "params": dict(size=size, diameter=diameter, z_from=z_from, z_to=z_to)}
+
+
+def relief_release_findings(operations: List[object]) -> List[Dict[str, object]]:
+    """Alle DIN-76-Freistiche eines Programms, die NICHT freigegeben sind - dieselben Regeln wie die Erzeugung
+    (Zuordnung, `thread_relief_binding`), aber ohne G-Code und ohne Ausnahme: `{"op", "problem": {"key","params"}}`.
+    Quellen: Gewinde mit offener Wahl, Gewinde/Reiter "Freistich" ohne passende Kontur oder mit Konflikt/nicht bewertbarer
+    Geometrie, manuelle Konturmerkmale. Leer = nichts offen. Fuer die Programmpruefung vor der NC-Erzeugung."""
+    findings: List[Dict[str, object]] = []
+    contours: Dict[str, object] = {}
+    for op in operations:
+        if getattr(op, "op_type", "") != "contour":
+            continue
+        params = getattr(op, "params", {}) or {}
+        name = str(params.get("name") or "").strip()
+        if name and params.get("segments"):
+            contours.setdefault(name, op)
+        for problem in contour_relief_problems(params):
+            findings.append({"op": op, "problem": {"key": problem["key"], "params": problem["params"]}})
+    users = [(op, str(getattr(op, "params", {}).get("contour_name") or "").strip())
+             for op in operations if getattr(op, "op_type", "") == "abspanen"]
+    for op in operations:
+        params = getattr(op, "params", {}) or {}
+        if getattr(op, "op_type", "") == "thread" and normalize_thread_relief_mode(
+                params.get("relief_mode", "off")) == RELIEF_UNDECIDED:
+            findings.append({"op": op, "problem": {"key": "message.relief.undecided", "params": {}}})
+            continue
+        try:
+            feature = relief_source_spec(op)
+        except LocalizedValueError as exc:
+            findings.append({"op": op, "problem": {"key": exc.key, "params": dict(exc.params)}})
+            continue
+        except ValueError:
+            continue
+        if feature is None:
+            continue
+        assigned, best, failure = False, None, None
+        for user, contour_name in users:
+            contour_op = contours.get(contour_name)
+            if contour_op is None:
+                continue
+            side_internal = _is_internal((getattr(user, "params", {}) or {}).get("side", 0))
+            if side_internal != bool(feature.get("internal")):
+                continue
+            try:
+                selected, fit = thread_relief_binding(contour_op.params, feature, op)
+            except LocalizedValueError as exc:
+                failure = {"key": exc.key, "params": dict(exc.params)}
+                continue
+            if selected is not None:
+                assigned = True
+                break
+            if relief_fit_rank(fit) > relief_fit_rank(best):
+                best = fit
+        if assigned:
+            continue
+        problem = failure or (relief_problem(feature, best) if best is not None else None)
+        findings.append({"op": op, "problem": problem or relief_unassigned_problem(feature, op)})
+    return findings
 
 
 def thread_relief_for_contour(params: Dict[str, object], feature: Dict[str, object],
                               thread_op: object) -> Dict[str, object] | None:
-    """Einzige Zuordnungsregel Gewindefreistich -> Kontur (2026-10-06) fuer
-    Erzeugung, Vorschau und Programmpruefung. Aussen liegt die Kontur auf dem
-    Nenn-Ø. Innen ist die Bohrung (Kern-Ø, F4) der Anker; eine Innenkontur
-    auf dem Nenn-Ø ist kein Anker - in ihr entstuende kein Gewindeprofil.
-    Bisher pruefte die Vorschau (und die Programmpruefung) innen gegen den
-    Nenn-Ø: sie zeigte dort einen Freistich, den die Erzeugung ablehnte."""
-    if not feature.get("internal"):
-        return select_thread_relief_for_contour(params, feature, anchor="nominal")
-    if contour_supports_thread_relief(params, feature, anchor="nominal"):
+    """Einzige Zuordnungsregel Gewindefreistich -> Kontur fuer Erzeugung, Vorschau und Programmpruefung: die gebundene
+    Vorlage (`thread_relief_binding`) oder None. Es gibt keinen Ersatz-Anker und keine stille Formumschaltung mehr."""
+    return thread_relief_binding(params, feature, thread_op)[0]
+
+
+_PROBLEM_NUMBERS = ("z_from", "z_to", "x", "z", "amount", "available", "required", "missing")
+
+
+def relief_problem(feature: Dict[str, object], result) -> Dict[str, object] | None:
+    """Maschinenlesbare Beschreibung, warum ein Freistich nicht freigegeben ist: `{"key", "params"}` fuer eine
+    `LocalizedValueError` (ID-only; Werte in mm aus der geprueften Geometrie) oder None, wenn er freigegeben ist.
+    Reihenfolge: nicht bewertbar, Konflikt (der erste), nicht automatisch fahrbar."""
+    if result is None or result.releasable:
         return None
-    return select_thread_relief_for_contour(params, feature, anchor="core",
-                                            core_diameter=thread_core_diameter(feature, thread_op))
+    base: Dict[str, object] = {"size": str(feature.get("thread_size", "")), "form": result.feature.form}
+    base.update({name: 0.0 for name in _PROBLEM_NUMBERS})
+    base.update(required=float(result.required_mm or 0.0), available=float(result.available_mm or 0.0),
+                missing=float(result.missing_mm or 0.0))
+    if result.status == "UNVERIFIABLE":
+        return {"key": f"message.relief.unverifiable.{result.unverifiable[0]}", "params": base}
+    if result.conflicts:
+        c = result.conflicts[0]
+        base.update(z_from=c.z_from, z_to=c.z_to, x=c.position[0], z=c.position[1], amount=c.amount_mm)
+        if c.available_mm is not None:
+            base.update(available=float(c.available_mm), required=float(c.required_mm or 0.0),
+                        missing=float(c.missing_mm or 0.0))
+        if c.kind == "bore_out_of_range" and c.detail:
+            base.update(x=float(c.detail["bore_diameter"]))
+        return {"key": f"message.relief.conflict.{c.kind}", "params": base}
+    e = result.existing[0] if result.existing else None
+    if e is not None:
+        base.update(z_from=e.z_from, z_to=e.z_to, x=e.position[0], z=e.position[1], amount=e.depth_mm,
+                    missing=e.removal_needed_mm)
+    return {"key": f"message.relief.blocked.{result.nc_blockers[0]}", "params": base}
+
+
+def relief_proposals(result, source: str = "thread") -> List[Dict[str, object]]:
+    """Verifizierte Vorschlaege des Pruefmoduls (`FitResult.candidates`), abgebildet auf die Parameter des Steps:
+    {"kind", "changes" ({Parameter: Wert}, leer = nur Hinweis), "key", "params", "needs_decision"}. Nichts wird
+    uebernommen - das entscheidet der Anwender. Gewindereiter: die Stirn folgt der Kontur, ihr Verschieben waere eine
+    Konturaenderung und bleibt ein Hinweis; Reiter "Freistich" (`source` "relief"): Stirn-Z und Bohrung sind Parameter."""
+    proposals: List[Dict[str, object]] = []
+    for cand in (result.candidates if result is not None else ()):
+        changes: Dict[str, object] = {}
+        value = 0.0
+        if cand.kind == "short_form":
+            changes = {"relief_mode": RELIEF_SHORT}
+        elif cand.kind in ("lengthen_thread", "shorten_thread") and source == "thread":
+            value = round(float(cand.changes["thread_length"]), 3)
+            changes = {"length": value}
+        elif cand.kind == "actual_bore":
+            if source == "thread":
+                changes = {"relief_surface": SURFACE_ACTUAL_MODE}
+            else:
+                value = round(float(cand.changes["bore_diameter"]), 3)
+                changes = {"bore_diameter": value}
+        elif cand.kind in ("move_face", "move_face_short"):
+            value = round(float(cand.changes["face_z"]), 3)
+            if source == "relief":
+                changes = {"face_z": value}
+                if cand.kind == "move_face_short":
+                    changes["relief_mode"] = RELIEF_SHORT
+        proposals.append({
+            "kind": cand.kind, "changes": changes, "key": f"message.relief.proposal.{cand.kind}",
+            "params": {"delta": float(cand.delta_mm), "extent": float(cand.resulting["extent_mm"]),
+                       "face_z": float(cand.resulting["face_z"]), "flank_end_z": float(cand.resulting["flank_end_z"]),
+                       "value": value},
+            "needs_decision": tuple(cand.needs_decision)})
+    return proposals
 
 
 def contour_points(params) -> List[Tuple[float, float]]:
@@ -541,40 +892,48 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
         cur = p_next
         segment_prim_bounds.append((seg_prim_start, len(prim)))
 
-    # Freistiche (din_relief) duerfen an JEDEM Segment sitzen, nicht nur am
-    # allerersten/-letzten der GESAMTEN Kontur - die Geometrieformel selbst
-    # war bereits generisch (sie hing nur vom Segment-Punktpaar pts[idx]/
-    # pts[idx+1] ab); die frueher harte idx==0/idx==len(segments)-1-Schranke
-    # war eine rein kuenstliche Einschraenkung. Verarbeitung in ABSTEIGENDER
-    # Segmentreihenfolge, damit ein Einfuegen bei hoeherem idx die bereits
-    # ermittelten `segment_prim_bounds` fuer NIEDRIGERE idx nicht verschiebt.
-    relief_specs: List[Tuple[int, str, Dict[str, object]]] = []
+    # Manuelle Freistiche (Konturmerkmal din_relief) sind DIN-76-1-Freistiche aus `din76_feature` (19I-4): das Segment
+    # ist die Gewindeoberflaeche, die Stirn sein Ende bzw. Anfang. Die Bauraumpruefung (`undercut_fit`) laeuft gegen
+    # die Kontur VOR allen Freistichen; nur ein freigegebener Freistich wird eingefuegt, jedes andere Ergebnis steht in
+    # `contour_relief_checks` (die Erzeugung lehnt ab, Vorschau und Programmpruefung melden es).
+    snapshot = list(prim)
+    contour_relief_checks: List[Dict[str, object]] = []
     for idx, seg in enumerate(segments):
         feature = segment_feature(seg if isinstance(seg, dict) else {})
-        if feature.get("feature_type") != "din_relief":
-            continue
-        if idx >= len(segment_prim_bounds):
+        if feature.get("feature_type") != "din_relief" or idx >= len(segment_prim_bounds):
             continue
         anchor_mode = str(feature.get("orientation") or "end").strip().lower()
         if anchor_mode not in ("start", "end"):
             anchor_mode = "end"
-        relief_specs.append((idx, anchor_mode, feature))
-
-    manual_reliefs: List[List[Dict[str, object]]] = []
-    for idx, anchor_mode, feature in sorted(relief_specs, key=lambda item: item[0], reverse=True):
-        p_prev = pts[idx]
         p_anchor = pts[idx + 1] if idx + 1 < len(pts) else pts[idx]
-        relief = _build_relief_primitives(p_prev, p_anchor, feature, prepend=(anchor_mode == "start"))
-        if not relief:
+        entry: Dict[str, object] = {"index": idx, "feature": feature, "spec": None, "result": None, "problem": None}
+        contour_relief_checks.append(entry)
+        try:
+            spec, problem = contour_relief_spec(feature, pts[idx], p_anchor, anchor_mode)
+        except LocalizedValueError as exc:
+            entry["problem"] = {"key": exc.key, "params": dict(exc.params)}
             continue
-        # Manuell am Segment definierter Freistich (Rechteck mit radialen
-        # Waenden) - wird als Einstich gestochen, nicht als Kontur gefahren.
-        for primitive in relief:
-            primitive["relief_kind"] = "manual"
-        manual_reliefs.append(relief)
-        splice_at = segment_prim_bounds[idx][0] if anchor_mode == "start" else segment_prim_bounds[idx][1]
-        prim[splice_at:splice_at] = relief
-        reliefs.append(relief)
+        entry["spec"], entry["problem"] = spec, problem
+        if spec is None:
+            continue
+        try:
+            result = fit_din76(snapshot, diameter=float(spec["diameter"]), pitch=float(spec["pitch"]),
+                               internal=bool(spec["internal"]), short=bool(spec["short"]), face_z=float(spec["face_z"]),
+                               direction=float(spec["_direction"]), bore_diameter=spec.get("bore_diameter"),
+                               bore_range=thread_bore_range(float(spec["diameter"]), float(spec["pitch"]))
+                               if spec["internal"] and spec.get("bore_diameter") else None)
+        except Din76Error as exc:
+            entry["problem"] = {"key": "message.relief.invalid", "params": {"detail": str(exc)}}
+            continue
+        entry["result"] = result
+        if not result.releasable:
+            entry["problem"] = relief_problem(spec, result)
+            continue
+        relief = _splice_thread_relief(prim, _bind(spec, result))
+        if relief:
+            reliefs.append(relief)
+        elif result.relief_needed:
+            entry["problem"] = {"key": "message.relief.contour_not_inserted", "params": {"size": str(spec["thread_size"])}}
 
     # Automatische DIN-76-Freistiche kommen von einer Gewindeoperation. Sie
     # werden nur in eine passende zylindrische Gewindestrecke eingespleisst;
@@ -590,14 +949,12 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
             reliefs.append(relief)
 
     feature_primitives = [item for relief in reliefs for item in relief]
-    without_manual = [pr for pr in prim if pr.get("relief_kind") != "manual"]
-    auto_feature = [item for relief in reliefs if relief not in manual_reliefs for item in relief]
+    # Seit 19I-4 gibt es keinen manuell gestochenen Rechteck-Freistich mehr: jeder Freistich ist die DIN-76-Kontur und
+    # Teil der Fertigkontur. Die Schluessel bleiben fuer die Erzeugung erhalten (leer bzw. gleich der Fertigkontur).
     return {
-        "manual_relief_groups": [primitive_to_points(relief) for relief in sorted(
-            manual_reliefs, key=lambda r: -max(float(pr["p1"][1]) for pr in r))],
-        "finish_primitives_without_manual_reliefs": without_manual,
-        "finish_points_without_manual_reliefs": primitive_to_points(without_manual),
-        "auto_feature_points": primitive_to_points(auto_feature),
+        "auto_feature_points": primitive_to_points(feature_primitives),
+        "contour_relief_checks": contour_relief_checks,
+        "workpiece_primitives": snapshot,
         "finish_primitives": prim,
         "rough_primitives": _primitives_without_relief(prim),
         "feature_primitives": feature_primitives,
@@ -609,190 +966,82 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
 
 
 def _splice_thread_relief(primitives: List[Dict[str, object]], feature: Dict[str, object]) -> List[Dict[str, object]]:
-    """Replace a cylindrical contour span by the derived DIN-76 relief.
-
-    ``g2`` is the full axial span and ``g1`` the lower span.  The two
-    transitions are straight flanks followed by tangential arcs of the DIN
-    radius.  Coordinates remain diameter-programmed externally, while all
-    radius calculations use physical X radii.
-    """
-    try:
-        diameter = float(feature["diameter"])
-        entry_z = float(feature["entry_z"])
-        exit_z = float(feature["exit_z"])
-        depth = abs(float(feature["depth"]))
-        bottom_width = float(feature.get("bottom_width", 0.0) or 0.0)
-        relief_radius = float(feature.get("radius", 0.0) or 0.0)
-    except (KeyError, TypeError, ValueError):
+    """Setzt den DIN-76-Freistich an die Stelle der Gewinde-Zylinderstrecke von der Stirn bis zum Flankenende. Die
+    Kontur des Freistichs ist genau die von `din76_feature` (Linien und Boegen wie in `din76_nc` geprueft); hier wird
+    nichts nachgerechnet. Die Zylinderstrecke muss die Gewindeoberflaeche sein (`undercut_fit` hat das geprueft);
+    ohne passende Strecke bleibt die Kontur unveraendert (Rueckgabe leer)."""
+    if not feature.get("relief_needed", True):
+        return []                                  # Werkstueck dort schon tiefer als die DIN-Kontur: nichts einzufuegen
+    spec = feature.get("_din76")
+    if not isinstance(spec, dict):
         return []
-    # F4 (Praxis-Audit 2026-10-02): der Zylinder-Anker haengt von der
-    # Bearbeitungsseite ab. Aussen laeuft die Kontur auf dem Nenndurchmesser;
-    # innen liegt die Kontur (Bohrung) auf dem Kerndurchmesser - der Freistich
-    # oeffnet von dort in Richtung Nenn-Ø und darueber hinaus um die DIN-Tiefe.
-    anchor_mode = str(feature.get("_anchor") or "nominal").strip().lower()
-    internal = bool(feature.get("internal"))
-    anchor_diameter = diameter
-    anchor_tol = 0.05
-    if internal and anchor_mode == "core":
-        core = feature.get("_core_diameter")
-        if core is None:
-            return []
-        anchor_diameter = float(core)
-        # Kernbohrung darf innerhalb der 6H-Toleranz ueber dem Norm-D1 liegen
-        # (ISO 965-1; der DIN-Grund geht ohnehin ueber den Nenn-Ø).
-        anchor_tol += _minor_tol(float(feature.get("_pitch") or 0.0))
-    lo, hi = sorted((entry_z, exit_z))
-    eps = 1e-6
-    for index, primitive in enumerate(primitives):
-        if primitive.get("type") != "line" or primitive.get("feature_type") == "din_relief":
+    try:
+        f = din76_feature(spec["diameter"], spec["pitch"], internal=spec["internal"], short=spec["short"],
+                          face_z=spec["face_z"], direction=spec["direction"], bore_diameter=spec["bore_diameter"])
+    except (KeyError, Din76Error):
+        return []
+    surface = f.surface_used
+    z_a, z_b = f.z_extent
+    lo, hi = min(z_a, z_b), max(z_a, z_b)
+    eps, tol = 1e-6, 1e-3
+    # aufeinanderfolgende gerade Zylinderstuecke auf der Gewindeoberflaeche suchen, die [lo, hi] zusammen abdecken
+    for first, primitive in enumerate(primitives):
+        run = _surface_run(primitives, first, surface, tol, eps)
+        if run is None:
             continue
-        p1 = primitive.get("p1") or ()
-        p2 = primitive.get("p2") or ()
-        if len(p1) < 2 or len(p2) < 2:
+        last, z_run_lo, z_run_hi = run
+        if z_run_lo > lo + eps or z_run_hi < hi - eps:
             continue
-        x1, z1 = float(p1[0]), float(p1[1])
-        x2, z2 = float(p2[0]), float(p2[1])
-        if abs(x1 - x2) > eps or abs(x1 - anchor_diameter) > anchor_tol:
-            continue
-        if min(z1, z2) > lo + eps or max(z1, z2) < hi - eps:
-            continue
-        # Der Freistich setzt an der tatsaechlich gefundenen Zylinderstrecke an
-        # (2026-10-06): innerhalb der Toleranz liegt die Kontur z. B. auf dem
-        # Kernloch-Ø 10,2 statt auf dem rechnerischen D1 10,106 - bisher wurde
-        # dort auf D1 umgesetzt, die Kontur bekam eine Stufe (Hinterschnitt).
-        anchor_diameter = x1
-        travel = 1.0 if z2 >= z1 else -1.0
-        first_z, second_z = (entry_z, exit_z) if (exit_z - entry_z) * travel >= 0 else (exit_z, entry_z)
-        width = abs(second_z - first_z)
-        if bottom_width <= eps:
-            # Compatibility for old manually stored features.  Automatic DIN
-            # data always supplies g1 explicitly.
-            bottom_width = width * 0.5
-        if bottom_width >= width - eps:
-            return []
-        x_relief = diameter + (2.0 * depth if internal else -2.0 * depth)
-        # DIN 76 defines g1 and g2 from the shoulder, not a symmetric
-        # trapezoid.  The thread-side transition is the 30 degree flank with
-        # axial width g2-g1; g1 is the straight relief-ground distance to the
-        # rounded shoulder.
-        flank_width = width - bottom_width
-        if flank_width <= eps:
-            return []
-        # Profile orientation comes from the thread travel, never from
-        # internal/external.  The 30 degree flank is always where the thread
-        # enters the relief; contour segments may be stored in either travel
-        # direction and are reversed only after this geometry is built.
-        thread_z_dir = 1.0 if exit_z >= entry_z else -1.0
-        # surface_r ist die tatsaechlich vorhandene Zylinderflaeche
-        # (Nenn-Ø aussen, Kern-Ø innen); relief_r der Freistichgrund (DIN).
-        surface_r, relief_r = anchor_diameter / 2.0, x_relief / 2.0
-        radial_dir = 1.0 if surface_r > relief_r else -1.0
-        # The shoulder radius cannot exceed the available radial depth.  This
-        # matters for the very shallow DIN inside forms (dg = D + 0.5).
-        shoulder_radius = min(relief_radius, abs(surface_r - relief_r) * 0.999, bottom_width * 0.999)
-        if shoulder_radius <= eps:
-            return []
-        flank_end = (relief_r, entry_z + thread_z_dir * flank_width)
-        arc_start = (relief_r, exit_z - thread_z_dir * shoulder_radius)
-        arc_end = (relief_r + radial_dir * shoulder_radius, exit_z)
-        arc_center = (relief_r + radial_dir * shoulder_radius, exit_z - thread_z_dir * shoulder_radius)
-        forward_items: List[Dict[str, object]] = []
-        for a, b in (((surface_r, entry_z), flank_end), (flank_end, arc_start)):
-            if math.hypot(b[0] - a[0], b[1] - a[1]) > eps:
-                forward_items.append({"type": "line", "p1": [a[0] * 2.0, a[1]], "p2": [b[0] * 2.0, b[1]]})
-        v1 = (arc_start[0] - arc_center[0], arc_start[1] - arc_center[1])
-        v2 = (arc_end[0] - arc_center[0], arc_end[1] - arc_center[1])
-        forward_items.append({
-            "type": "arc", "p1": [arc_start[0] * 2.0, arc_start[1]],
-            "p2": [arc_end[0] * 2.0, arc_end[1]],
-            "c": [arc_center[0] * 2.0, arc_center[1]],
-            "ccw": (v1[0] * v2[1] - v1[1] * v2[0]) < 0.0,
-        })
-        if math.hypot(surface_r - arc_end[0], exit_z - arc_end[1]) > eps:
-            forward_items.append({"type": "line", "p1": [arc_end[0] * 2.0, arc_end[1]], "p2": [surface_r * 2.0, exit_z]})
-
-        # Konturlauf in Gewinderichtung: Profil wie gebaut (entry -> exit).
-        # Gegenlauf (Aussen-Links/Innen-Rechts): first_z ist dann exit_z und
-        # das Profil muss gespiegelt durchlaufen werden - die fruehere
-        # Pruefung auf first_z lieferte hier ebenfalls "vorwaerts" und
-        # faltete den Freistich (LES-056, 2026-09-29).
-        forward_travel = travel * thread_z_dir > 0.0
-        if forward_travel:
-            profile_items = forward_items
-        else:
-            profile_items = []
-            for item in reversed(forward_items):
-                reversed_item = dict(item)
-                reversed_item["p1"], reversed_item["p2"] = list(item["p2"]), list(item["p1"])
-                if reversed_item.get("type") == "arc":
-                    reversed_item["ccw"] = not bool(item.get("ccw"))
-                profile_items.append(reversed_item)
-
-        feature_data = {"role": "feature", "feature_type": "din_relief", "source": "thread_auto"}
-        relief = [{**item, **feature_data} for item in profile_items]
+        travel = 1.0 if float(primitives[first]["p2"][1]) >= float(primitives[first]["p1"][1]) else -1.0
+        way = f.direction                                    # Stirn -> Gewinde
+        items = [dict(item, source="thread_auto") for item in f.primitives()]
+        if travel * way < 0.0:                               # Kontur laeuft von der Stirn weg: Profil gespiegelt durchlaufen
+            items = [_reversed_primitive(item) for item in reversed(items)]
+        # Zylinderstuecke vor/nach dem Freistichbereich bleiben (in Konturlaufrichtung)
+        entry_z = lo if travel > 0 else hi
+        exit_z = hi if travel > 0 else lo
+        start = primitives[first]["p1"]
+        end = primitives[last]["p2"]
         replacement: List[Dict[str, object]] = []
-        for a, b in (((x1, z1), (anchor_diameter, first_z)), ((anchor_diameter, second_z), (x2, z2))):
-            if math.hypot(b[0] - a[0], b[1] - a[1]) > eps:
-                replacement.append({"type": "line", "p1": [a[0], a[1]], "p2": [b[0], b[1]]})
-            if a == (x1, z1):
-                replacement.extend(relief)
-        primitives[index:index + 1] = replacement
-        return relief
+        if abs(float(start[1]) - entry_z) > eps:
+            replacement.append({"type": "line", "p1": [float(start[0]), float(start[1])], "p2": [surface, entry_z]})
+        replacement.extend(items)
+        if abs(float(end[1]) - exit_z) > eps:
+            replacement.append({"type": "line", "p1": [surface, exit_z], "p2": [float(end[0]), float(end[1])]})
+        primitives[first:last + 1] = replacement
+        return items
     return []
 
 
-def _build_relief_primitives(
-    p_prev: Tuple[float, float],
-    p_anchor: Tuple[float, float],
-    feature: Dict[str, object],
-    *,
-    prepend: bool,
-) -> List[Dict[str, object]]:
-    try:
-        width = abs(float(feature.get("width", 0.0) or 0.0))
-        depth = abs(float(feature.get("depth", 0.0) or 0.0))
-    except Exception:
-        return []
-    if width <= 1e-9 or depth <= 1e-9:
-        return []
+def _surface_run(primitives: List[Dict[str, object]], first: int, surface: float, tol: float, eps: float):
+    """(letzter Index, kleinstes z, groesstes z) der zusammenhaengenden, gleichlaufenden Zylinderlinien ab `first`."""
+    def cylinder(item) -> bool:
+        if item.get("type") != "line" or item.get("feature_type") == "din_relief":
+            return False
+        p1, p2 = item.get("p1") or (), item.get("p2") or ()
+        return (len(p1) >= 2 and len(p2) >= 2 and abs(float(p1[0]) - float(p2[0])) <= eps
+                and abs(float(p1[0]) - surface) <= tol and abs(float(p2[1]) - float(p1[1])) > eps)
+    if not cylinder(primitives[first]):
+        return None
+    direction = 1.0 if float(primitives[first]["p2"][1]) > float(primitives[first]["p1"][1]) else -1.0
+    last = first
+    while last + 1 < len(primitives):
+        nxt = primitives[last + 1]
+        if (cylinder(nxt) and (float(nxt["p2"][1]) - float(nxt["p1"][1])) * direction > 0
+                and abs(float(nxt["p1"][1]) - float(primitives[last]["p2"][1])) <= eps):
+            last += 1
+        else:
+            break
+    zs = [float(primitives[i][key][1]) for i in range(first, last + 1) for key in ("p1", "p2")]
+    return last, min(zs), max(zs)
 
-    x_anchor, z_anchor = float(p_anchor[0]), float(p_anchor[1])
-    dx = float(p_anchor[0]) - float(p_prev[0])
-    dz = float(p_anchor[1]) - float(p_prev[1])
-    if abs(dx) < 1e-9 and abs(dz) < 1e-9:
-        dz = -1.0
-    z_dir = -1.0 if dz <= 0.0 else 1.0
-    if prepend:
-        z_dir *= -1.0
-    internal = bool(feature.get("internal"))
-    x_relief = x_anchor + (2.0 * depth if internal else -2.0 * depth)
-    z_far = z_anchor + (z_dir * width)
-    transition = str(feature.get("transition") or "radius").strip().lower()
-    transition_size = min(width * 0.5, abs(float(feature.get("transition_size", 0.0) or 0.0)))
 
-    points: List[Tuple[float, float]] = [(x_anchor, z_anchor)]
-    if transition == "chamfer" and transition_size > 1e-9:
-        z_mid = z_anchor + (z_dir * transition_size)
-        x_mid = x_anchor + ((x_relief - x_anchor) * 0.5)
-        points.extend([(x_mid, z_mid), (x_relief, z_mid)])
-    else:
-        points.append((x_relief, z_anchor))
-    points.extend([(x_relief, z_far), (x_anchor, z_far)])
-
-    primitives: List[Dict[str, object]] = []
-    for p1, p2 in zip(points, points[1:]):
-        if abs(p2[0] - p1[0]) <= 1e-9 and abs(p2[1] - p1[1]) <= 1e-9:
-            continue
-        primitives.append(
-            {
-                "type": "line",
-                "role": "feature",
-                "feature_type": "din_relief",
-                "p1": [float(p1[0]), float(p1[1])],
-                "p2": [float(p2[0]), float(p2[1])],
-            }
-        )
-    return primitives
+def _reversed_primitive(item: Dict[str, object]) -> Dict[str, object]:
+    reversed_item = dict(item)
+    reversed_item["p1"], reversed_item["p2"] = list(item["p2"]), list(item["p1"])
+    if reversed_item.get("type") == "arc":
+        reversed_item["ccw"] = not bool(item.get("ccw"))
+    return reversed_item
 
 
 def _primitives_without_relief(primitives: List[Dict[str, object]]) -> List[Dict[str, object]]:

@@ -6,6 +6,7 @@ from .gcode_safety import _motion_state
 from .gcode_utils import LocalizedValueError, gcode_comment
 from .model import Operation
 from .numeric import finite_float, whole_number, validate_finite_data
+from .tool_geometry_gate import REASON_CONFLICT, gate_unverified
 
 
 # Mapping: combo index (float from _collect_params) -> G-code mode string
@@ -82,8 +83,12 @@ def generate_drill_gcode(
         tool_radius, _ = tool_nose(settings, get_tool_number(p))
         step_diameter = float(p.get("diameter") or 0.0)
         if tool_radius > 1e-9 and step_diameter > 0.0 and abs(2.0 * tool_radius - step_diameter) > 0.01:
-            raise LocalizedValueError("message.drill.diameter_differs", tool=get_tool_number(p),
-                                      tool_diameter=2.0 * tool_radius, diameter=step_diameter)
+            # 19J: bestaetigungspflichtige Werkzeugwarnung; der Materialstand rechnet danach mit dem kleineren der
+            # beiden Durchmesser (`gcode_program`), damit spaetere Innen-Steps nie zu viel Freiraum annehmen
+            gate_unverified(settings, "message.drill.diameter_differs", tool=get_tool_number(p),
+                            skipped=("drill_diameter",), reason=REASON_CONFLICT,
+                            correction=("diameter", 2.0 * tool_radius),       # 19J-2: Bohr-Ø = Bohrer der Tabelle
+                            tool_diameter=2.0 * tool_radius, diameter=step_diameter)
     if mode == "G84":
         _require_core_hole(settings, finite_float(path[-1][1], "DRILL depth_z"))
     if mode == "G82":

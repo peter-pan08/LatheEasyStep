@@ -91,7 +91,7 @@ _RADIUS_TOL_MM = 0.005
 _INSERT_FAMILY = re.compile(r"(?<![A-Z0-9])(\d{1,2}GR)(?:/([LR]))?(?![A-Z0-9])")
 
 
-# T-CAP-Multifunktionsbohrer (Herstellerzeichnung doc/TCAP.png, Tabelle
+# T-CAP-Multifunktionsbohrer (Herstellerzeichnung, Tabelle
 # "TCAP ..R/L"): Plattengroessencode -> (Bohrdurchmesser phi D, Schaft D, Flaeche H).
 # Die Platten sind XCMT mit 83,5 Grad Spitzenwinkel; Kopflaenge L (2,25D/3,25D)
 # und R/L-Ausfuehrung ergeben sich nicht aus dem Kommentar und bleiben offen.
@@ -811,7 +811,7 @@ def build_pictogram_shapes(picto: ToolPictogram) -> dict:
 
     elif mode == "tcap":
         # T-CAP: zylindrischer Koerper parallel Z, EINE Platte an der planen
-        # Stirnseite (Zeichnung doc/TCAP.png). Plattenmasse (XCMT) unbekannt -> nominal.
+        # Stirnseite (Herstellerzeichnung). Plattenmasse (XCMT) unbekannt -> nominal.
         ins = picto.insert
         known = picto.tcap
         phi = known[0] if known else 10.0

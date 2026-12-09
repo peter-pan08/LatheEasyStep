@@ -98,6 +98,7 @@ from lathe_easystep.ui_visibility import (
     update_drill_visibility,
     update_face_visibility,
     update_program_visibility,
+    update_relief_op_visibility,
     update_retract_visibility,
     update_spindle_mode_visibility,
     update_subspindle_visibility,
@@ -122,17 +123,13 @@ from lathe_easystep.ui_flow import (
 from lathe_easystep.tool_logic import (
     build_insert_geometry,
     build_program_filepath,
-    collect_tool_orientation_warnings,
     compute_tool_preview_layout,
     infer_insert_profile,
     infer_insert_shape_key,
-    operation_side_hint,
     radius_warning_details,
     render_tool_preview,
-    tool_comment_side_hint,
     tool_holder_angle,
     tool_orientation_angle,
-    tool_orientation_mismatch,
 )
 from lathe_easystep.ui_persistence import (
     write_step_file,
@@ -226,6 +223,7 @@ TAB_ORDER = [
     "tabGroove",
     "tabDrill",
     "tabKeyway",
+    "tabRelief",
 ]
 TEXT_TRANSLATIONS = {
     "label_prog_npv": {"de": "Nullpunktverschiebung", "en": "Work Offset"},
@@ -351,8 +349,8 @@ TEXT_TRANSLATIONS = {
     "label_thread_spring_passes": {"de": "Leerschnitte H (Anzahl)", "en": "Spring passes H (count)"},
     "label_thread_e": {"de": "G76-E (Fein/Option)", "en": "G76-E (finish/option)"},
     "label_thread_l": {"de": "G76-L (Option / Mehrstart)", "en": "G76-L (option / multi-start)"},
-    "label_thread_relief_mode": {"de": "Freistich-Vorschlag", "en": "Relief Suggestion"},
-    "label_thread_relief_norm": {"de": "Freistich-Norm", "en": "Relief Standard"},
+    "label_thread_relief_mode": {"de": "Freistich", "en": "Relief"},
+    "label_thread_relief_surface": {"de": "Bohrung fuer Freistich", "en": "Bore for relief"},
     "label_thread_optional_stop_before": {"de": "Optionalstop Gewinde", "en": "Optional stop thread"},
     "thread_optional_stop_before": {"de": "M1 vor Gewinde", "en": "M1 before threading"},
 
@@ -495,11 +493,9 @@ COMBO_OPTION_TRANSLATIONS = {
     },
     "thread_orientation": {"de": ["Aussengewinde", "Innengewinde"], "en": ["External", "Internal"]},
     "thread_hand": {"de": ["Rechtsgewinde", "Linksgewinde"], "en": ["Right-hand thread", "Left-hand thread"]},
-    "thread_relief_mode": {"de": ["Aus", "DIN-Freistich vorschlagen"], "en": ["Off", "Suggest DIN relief"]},
-    "thread_relief_norm": {
-        "de": ["DIN 76 Form A", "DIN 76 Form B", "DIN 76 Form C"],
-        "en": ["DIN 76 form A", "DIN 76 form B", "DIN 76 form C"],
-    },
+    "thread_relief_mode": {"de": ["Kein Freistich", "Normal (DIN 76)", "Kurz (DIN 76)"],
+                           "en": ["No relief", "Normal (DIN 76)", "Short (DIN 76)"]},
+    "thread_relief_surface": {"de": ["Normmass D1", "Tatsaechliche Bohrung"], "en": ["Standard D1", "Actual bore"]},
     "thread_coolant": {"de": ["Aus", "Ein"], "en": ["Off", "On"]},
     "groove_process_type": {"de": ["Einstich", "Abstich"], "en": ["Groove", "Parting"]},
     "groove_coolant": {"de": ["Aus", "Ein"], "en": ["Off", "On"]},
@@ -1971,6 +1967,12 @@ class HandlerClass:
 
     def _apply_language_texts(self):
         lang = self._current_language_code()
+        try:
+            from lathe_easystep.ui_machine_profile import translate_machine_row, refresh_machine_status
+            translate_machine_row(self)
+            refresh_machine_status(self)
+        except Exception:
+            pass
         root = getattr(self, "root_widget", None)
         if root is None:
             find_root = getattr(self, "_find_root_widget", None)
@@ -2038,6 +2040,17 @@ class HandlerClass:
             pass
         try:
             self._update_dirty_status()
+        except Exception:
+            pass
+        try:
+            from lathe_easystep.ui_lifecycle import fit_workspace_minimums
+            fit_workspace_minimums(self)        # 20F-1: Mindestbreiten an die Buttontexte der gewaehlten Sprache anpassen
+        except Exception:
+            pass
+        try:
+            # 19I-6: die berechnete Zeile des Reiters "Freistich" ist kein registrierter Text - in der neuen Sprache
+            # aus den aktuellen Eingaben neu berechnen
+            update_relief_op_visibility(self)
         except Exception:
             pass
         try:
@@ -2283,6 +2296,7 @@ class HandlerClass:
             5: OpType.GROOVE,
             6: OpType.DRILL,
             7: OpType.KEYWAY,
+            8: OpType.RELIEF,
         }
         return mapping.get(idx, OpType.FACE)
 
@@ -2459,6 +2473,8 @@ class HandlerClass:
         self._refresh_preview()
         if op.op_type == OpType.CONTOUR:
             self._update_parting_contour_choices()
+        from lathe_easystep.ui_machine_check import check_step
+        check_step(self, idx)
 
     # ---- Button-Handler -----------------------------------------------
     def _handle_add_operation(self):
@@ -2535,11 +2551,15 @@ class HandlerClass:
     def _write_program_file(self, file_path: str) -> None:
         write_program_file(self, file_path)
 
-    def _build_gcode_lines(self, unverified_ack=None) -> List[str]:
-        return build_gcode_lines(self, unverified_ack=unverified_ack)
+    def _build_gcode_lines(self, unverified_ack=None, machine_ack=None) -> List[str]:
+        return build_gcode_lines(self, unverified_ack=unverified_ack, machine_ack=machine_ack)
 
-    def _review_unverified_geometry(self):
-        return review_unverified_geometry(self)
+    def _confirm_machine_draft(self, report) -> bool:
+        from lathe_easystep.ui_machine_check import confirm_machine_draft
+        return confirm_machine_draft(self, report)
+
+    def _review_unverified_geometry(self, changes=None):
+        return review_unverified_geometry(self, changes)
 
     def _confirm_unverified_geometry(self, review) -> bool:
         return confirm_unverified_geometry(self, review)
@@ -2555,19 +2575,6 @@ class HandlerClass:
 
     def _update_operation_action_button_states(self):
         update_operation_action_button_states(self)
-
-    def _operation_side_hint(self, op: Operation) -> str | None:
-        self.OpType = OpType
-        return operation_side_hint(self, op)
-
-    def _tool_comment_side_hint(self, comment: str) -> str | None:
-        return tool_comment_side_hint(self, comment)
-
-    def _tool_orientation_mismatch(self, op: Operation) -> str | None:
-        return tool_orientation_mismatch(self, op)
-
-    def _collect_tool_orientation_warnings(self) -> List[str]:
-        return collect_tool_orientation_warnings(self)
 
     def _radius_warning_details(self) -> List[Dict[str, object]]:
         self.OpType = OpType

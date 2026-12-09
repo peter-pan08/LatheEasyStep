@@ -65,15 +65,19 @@ def build_program_data(
     header: Dict[str, object],
     meta: Dict[str, object],
     tools: Dict[int, object] | None = None,
+    machine_ref: Dict[str, object] | None = None,
 ) -> Dict[str, object]:
     ops_data = []
     for op in operations:
         op_dict = operation_to_step_data(op, tools)
         op_dict["title"] = op.params.get("title", "")
         ops_data.append(op_dict)
-    return {
+    data = {
         "version": CURRENT_FORMAT_VERSION,
         "header": header,
         "operations": ops_data,
         "meta": meta,
     }
+    if machine_ref:                       # Format 7: nur eine Referenz auf das Maschinenprofil, keine Maschinenwerte
+        data["machine_ref"] = dict(machine_ref)
+    return data

@@ -84,7 +84,7 @@ def setup_param_maps(handler) -> None:
             "e": handler._get_widget_by_name("thread_e"),
             "l": handler._get_widget_by_name("thread_l"),
             "relief_mode": handler._get_widget_by_name("thread_relief_mode"),
-            "relief_norm": handler._get_widget_by_name("thread_relief_norm"),
+            "relief_surface": handler._get_widget_by_name("thread_relief_surface"),
             "optional_stop_before": handler._get_widget_by_name("thread_optional_stop_before"),
         },
         OpType.GROOVE: {
@@ -127,6 +127,15 @@ def setup_param_maps(handler) -> None:
             "safe_z": handler._get_widget_by_name("drill_safe_z"),
             "dwell": handler._get_widget_by_name("drill_dwell"),
             "peck_depth": handler._get_widget_by_name("drill_peck_depth"),
+        },
+        OpType.RELIEF: {
+            "orientation": handler._get_widget_by_name("relief_orientation"),
+            "relief_mode": handler._get_widget_by_name("relief_mode"),
+            "major_diameter": handler._get_widget_by_name("relief_major_diameter"),
+            "pitch": handler._get_widget_by_name("relief_pitch"),
+            "bore_diameter": handler._get_widget_by_name("relief_bore_diameter"),
+            "face_z": handler._get_widget_by_name("relief_face_z"),
+            "direction": handler._get_widget_by_name("relief_direction"),
         },
         OpType.KEYWAY: {
             "tool": getattr(handler, "key_tool", None) or handler._get_widget_by_name("key_tool"),
@@ -304,10 +313,23 @@ def collect_params(handler, op_type: str) -> Dict[str, object]:
         for key, default in defaults.items():
             if key not in params or params[key] is None or params[key] == "":
                 params[key] = default
+    elif op_type == OpType.RELIEF:
+        defaults = {
+            "orientation": "external",
+            "relief_mode": "normal",
+            "major_diameter": 12.0,
+            "pitch": 1.0,
+            "bore_diameter": 0.0,
+            "face_z": 0.0,
+            "direction": "plus",
+        }
+        for key, default in defaults.items():
+            if key not in params or params[key] is None or params[key] == "":
+                params[key] = default
     elif op_type == OpType.THREAD:
         defaults = {
             "relief_mode": "off",
-            "relief_norm": "DIN 76-A",
+            "relief_surface": "nominal",
             "optional_stop_before": False,
         }
         for key, default in defaults.items():

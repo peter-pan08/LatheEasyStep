@@ -131,12 +131,25 @@ def dirty_status_text(handler) -> str:
     return f"{text} - {notice}" if notice else text
 
 
+def make_label_readable(label, tooltip: str = "") -> None:
+    """20F-1: Statusmeldungen duerfen bei schmaler Flaeche nicht rechts abgeschnitten werden: Zeilenumbruch, die Breite darf unter die
+    Textbreite schrumpfen (statt die Flaeche zu verbreitern), und der volle Text steht zusaetzlich im Tooltip."""
+    try:
+        label.setWordWrap(True)
+        label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        label.setMinimumWidth(0)
+        label.setToolTip(tooltip)
+    except Exception:
+        pass
+
+
 def update_dirty_status(handler) -> None:
     label = getattr(handler, "label_dirty_status", None)
     text = dirty_status_text(handler)
     if label is not None:
         try:
             label.setText(text)
+            make_label_readable(label, text)
             if has_unsaved_changes(handler):
                 label.setStyleSheet("QLabel { color: #c62828; font-weight: 700; }")
             else:

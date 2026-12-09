@@ -949,7 +949,7 @@
    <item row="36" column="0">
     <widget class="QLabel" name="label_prog_machine_profile">
      <property name="text">
-      <string>Maschinenprofil</string>
+      <string>Futterprofil (Voreinstellung)</string>
      </property>
     </widget>
    </item>

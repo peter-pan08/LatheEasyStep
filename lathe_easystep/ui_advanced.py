@@ -3,7 +3,7 @@ from __future__ import annotations
 from qtpy import QtCore, QtWidgets
 
 from .presets import relief_thread_sizes
-from .ui_visibility import update_thread_relief_visibility
+from .ui_visibility import update_relief_op_visibility, update_thread_relief_visibility
 from .ui_registry import COMBO_ITEM_REGISTRY, UI_TEXT_KEYS, UI_TOOLTIP_KEYS
 
 
@@ -51,13 +51,26 @@ def ensure_advanced_widgets(handler) -> None:
     _ensure_face_widgets(handler, root)
     _ensure_parting_widgets(handler, root)
     _ensure_thread_widgets(handler, root)
+    _ensure_relief_widgets(handler, root)
     _ensure_groove_widgets(handler, root)
     _ensure_status_widgets(handler, root)
-    mode = getattr(handler, "thread_relief_mode", None)
-    if mode is not None and not mode.property("relief_visibility_connected"):
-        mode.currentIndexChanged.connect(lambda *_: update_thread_relief_visibility(handler))
-        mode.setProperty("relief_visibility_connected", True)
+    for name in ("thread_relief_mode", "thread_orientation"):
+        combo = getattr(handler, name, None)
+        if combo is not None and not combo.property("relief_visibility_connected"):
+            combo.currentIndexChanged.connect(lambda *_: update_thread_relief_visibility(handler))
+            combo.setProperty("relief_visibility_connected", True)
     update_thread_relief_visibility(handler)
+    for name in ("relief_orientation", "relief_mode", "relief_direction"):
+        combo = getattr(handler, name, None)
+        if combo is not None and not combo.property("relief_op_connected"):
+            combo.currentIndexChanged.connect(lambda *_: update_relief_op_visibility(handler))
+            combo.setProperty("relief_op_connected", True)
+    for name in ("relief_major_diameter", "relief_pitch", "relief_bore_diameter", "relief_face_z"):
+        spin = getattr(handler, name, None)
+        if spin is not None and not spin.property("relief_op_connected"):
+            spin.valueChanged.connect(lambda *_: update_relief_op_visibility(handler))
+            spin.setProperty("relief_op_connected", True)
+    update_relief_op_visibility(handler)
 
 
 def _form_layout(root, tab_name: str, layout_name: str):
@@ -172,6 +185,14 @@ def _ensure_program_widgets(handler, root) -> None:
     layout = _form_layout(root, "tabProgram", "formLayoutProgram")
     if layout is None:
         return
+    try:
+        from .ui_machine_profile import install_machine_profile_ui
+        install_machine_profile_ui(handler, layout)
+    except Exception as exc:            # das Panel bleibt auch ohne Maschinenprofil-Zeile nutzbar
+        try:
+            handler._log(f"[LatheEasyStep] machine profile row failed: {exc}", level="warning")
+        except Exception:
+            pass
     # LES-013: G96/G97 ist keine Programm-globale Einstellung mehr, sondern
     # pro Operation waehlbar (Planen/Abspanen/Einstich/Gewinde) - eine
     # Festdrehzahl-Bohrung braucht z. B. nie CSS, waehrend ein Aussendrehen
@@ -357,6 +378,42 @@ def _ensure_parting_widgets(handler, root) -> None:
     )
 
 
+def _ensure_relief_widgets(handler, root) -> None:
+    """Reiter "Freistich" (19I-4): DIN-76-1-Freistich als eigener Step. Nur Eingaben, die der Anwender entscheidet;
+    Form (A-D), Laenge, Tiefe, Radien und Flankenwinkel berechnet LES aus Durchmesser und Steigung (`din76_feature`)."""
+    layout = _form_layout(root, "tabRelief", "formLayoutRelief")
+    if layout is None:
+        return
+    _ensure_row(handler, layout, "label_relief_orientation", "Freistich fuer",
+                _combo([("Aussengewinde", "external"), ("Innengewinde", "internal")], "relief_orientation"))
+    _ensure_row(handler, layout, "label_relief_mode", "Form",
+                _combo([("Normal", "normal"), ("Kurz", "short")], "relief_mode"))
+    _ensure_row(handler, layout, "label_relief_major_diameter", "Gewinde-Nenndurchmesser",
+                _double_spin("relief_major_diameter", " mm", minimum=0.5, maximum=200.0, value=12.0, decimals=3))
+    _ensure_row(handler, layout, "label_relief_pitch", "Steigung",
+                _double_spin("relief_pitch", " mm", minimum=0.1, maximum=10.0, value=1.0, decimals=3))
+    _ensure_row(handler, layout, "label_relief_bore_diameter", "Tatsaechliche Bohrung (0 = Normmass D1)",
+                _double_spin("relief_bore_diameter", " mm", minimum=0.0, maximum=200.0, value=0.0, decimals=3))
+    _ensure_row(handler, layout, "label_relief_face_z", "Stirn / Schulter Z",
+                _double_spin("relief_face_z", " mm", minimum=-1000.0, maximum=1000.0, value=0.0, decimals=3))
+    _ensure_row(handler, layout, "label_relief_direction", "Gewinde liegt bei",
+                _combo([("+Z von der Stirn", "plus"), ("-Z von der Stirn", "minus")], "relief_direction"))
+    _ensure_row(handler, layout, "label_relief_info", "Berechnet (DIN 76-1)", _label("relief_info", ""))
+    info = getattr(handler, "relief_info", None)
+    if info is not None:
+        info.setWordWrap(True)
+        info.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        info.setProperty("les_computed_text", True)       # 19I-6: nicht von apply_unit_suffix kuerzen lassen
+    hint = getattr(handler, "relief_hint", None)
+    if hint is None:
+        hint = _label("relief_hint", "")
+        hint.setWordWrap(True)
+        hint.setProperty("les_computed_text", True)
+        layout.addRow(hint)
+        setattr(handler, "relief_hint", hint)
+        _attach_translation_properties(hint)
+
+
 def _ensure_thread_widgets(handler, root) -> None:
     layout = _form_layout(root, "tabThread", "formLayoutThread")
     if layout is None:
@@ -365,15 +422,16 @@ def _ensure_thread_widgets(handler, root) -> None:
         handler,
         layout,
         "label_thread_relief_mode",
-        "Freistich-Vorschlag",
-        _combo([("Aus", "off"), ("DIN-Freistich vorschlagen", "suggest")], "thread_relief_mode"),
+        "Freistich",
+        _combo([("Kein Freistich", "off"), ("Normal (DIN 76)", "normal"), ("Kurz (DIN 76)", "short")],
+               "thread_relief_mode"),
     )
     _ensure_row(
         handler,
         layout,
-        "label_thread_relief_norm",
-        "Freistich-Norm",
-        _combo([("DIN 76 Form A", "DIN 76-A"), ("DIN 76 Form B", "DIN 76-B"), ("DIN 76 Form C", "DIN 76-C")], "thread_relief_norm"),
+        "label_thread_relief_surface",
+        "Bohrung fuer Freistich",
+        _combo([("Normmass D1", "nominal"), ("Tatsaechliche Bohrung", "actual")], "thread_relief_surface"),
     )
     _ensure_row(
         handler,

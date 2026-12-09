@@ -4,6 +4,8 @@ import re
 
 from qtpy import QtCore, QtWidgets
 
+from .gcode_utils import is_internal_side
+
 def handle_global_change(handler, *args, **kwargs):
     sender_name = ""
     try:
@@ -229,6 +231,10 @@ def apply_unit_suffix(handler):
         sb.setSuffix(feed_suffix if "feed" in name.lower() else unit_suffix)
     if not hasattr(handler, "_labels_cleaned") or not handler._labels_cleaned:
         for lbl in root.findChildren(QtWidgets.QLabel):
+            # 19I-6: berechnete Anzeigen (z. B. Freistich-Infozeile "Form A: Laenge ... (Stirn ...)") sind keine
+            # Beschriftungen mit Einheit in Klammern - nicht kuerzen
+            if lbl.property("les_computed_text"):
+                continue
             text = lbl.text()
             if "(" in text and ")" in text and any(u in text for u in ("mm", "inch", "/U")):
                 prefix = text.split("(", 1)[0].rstrip()
@@ -555,10 +561,57 @@ def update_drill_visibility(handler):
         handler.drill_peck_depth.setVisible(peck_visible)
 
 
+def _combo_value(combo):
+    """Wert einer Auswahl wie `collect_params`: die ID (currentData), sonst der Index (Combos aus der .ui-Datei ohne IDs)."""
+    data = combo.currentData()
+    return data if data is not None else combo.currentIndex()
+
+
 def update_thread_relief_visibility(handler):
     mode = getattr(handler, "thread_relief_mode", None)
-    visible = mode is not None and mode.currentData() in ("suggest", "suggest_din_relief")
-    for name in ("label_thread_relief_norm", "thread_relief_norm"):
+    orientation = getattr(handler, "thread_orientation", None)
+    relief_on = mode is not None and mode.currentData() in ("normal", "short")
+    # die tatsaechliche Bohrung als Oberflaeche gibt es nur bei Innengewinden (aussen ist der Nenn-Ø massgeblich)
+    internal = orientation is not None and is_internal_side(_combo_value(orientation), False)
+    visible = relief_on and internal
+    for name in ("label_thread_relief_surface", "thread_relief_surface"):
         widget = getattr(handler, name, None)
         if widget is not None:
             widget.setVisible(visible)
+
+
+def update_relief_op_visibility(handler):
+    """Reiter "Freistich" (19I-4): die tatsaechliche Bohrung gibt es nur bei Innengewinden; die berechnete Zeile zeigt
+    Form, Laenge, Grund und Tiefe, so wie `din76_feature` sie fuer die Eingaben liefert (nichts davon ist eine Eingabe)."""
+    orientation = getattr(handler, "relief_orientation", None)
+    internal = orientation is not None and is_internal_side(_combo_value(orientation), False)
+    for name in ("label_relief_bore_diameter", "relief_bore_diameter"):
+        widget = getattr(handler, name, None)
+        if widget is not None:
+            widget.setVisible(internal)
+    info = getattr(handler, "relief_info", None)
+    if info is None:
+        return
+    from .contour_logic import relief_op_spec
+    from .ui_helpers import translate as _tr
+    mode = getattr(handler, "relief_mode", None)
+    direction = getattr(handler, "relief_direction", None)
+
+    def value(name, default=0.0):
+        widget = getattr(handler, name, None)
+        return float(widget.value()) if widget is not None else default
+
+    try:
+        spec = relief_op_spec({
+            "orientation": "internal" if internal else "external",
+            "relief_mode": mode.currentData() if mode is not None else "normal",
+            "major_diameter": value("relief_major_diameter"), "pitch": value("relief_pitch"),
+            "bore_diameter": value("relief_bore_diameter") if internal else 0.0, "face_z": value("relief_face_z"),
+            "direction": direction.currentData() if direction is not None else "plus"})
+        way = -1.0 if (direction is not None and direction.currentData() == "minus") else 1.0
+        text = _tr(handler, "relief.info", form=spec["form"], extent=f"{spec['width']:.3f}",
+                   groove=f"{spec['diameter'] - (2.0 if not internal else -2.0) * spec['depth']:.3f}",
+                   depth=f"{spec['depth']:.3f}", z_end=f"{spec['entry_z']:.3f}", face=f"{spec['exit_z']:.3f}", way=way)
+    except Exception as exc:
+        text = _tr(handler, "relief.info.invalid", detail=str(exc))
+    info.setText(text)

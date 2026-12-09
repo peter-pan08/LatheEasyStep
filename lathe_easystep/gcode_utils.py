@@ -91,6 +91,20 @@ _LEFT_HAND_TOKENS = {"left", "links", "l"}
 _RIGHT_HAND_TOKENS = {"right", "rechts", "r"}
 
 
+def thread_taper(params: Dict[str, object]) -> Tuple[float, bool, bool]:
+    """G76-Taper eines Gewinde-Steps wie in `gcode_thread`: (E, Einlauf-Taper, Auslauf-Taper). Gewinde-Vorlauf/
+    -Auslauf setzen E und L (beide: L3, nur Vorlauf: L1, nur Auslauf: L2). rs274-belegt: der Taper liegt innerhalb
+    der programmierten Gewindelaenge."""
+    e_val = float(params.get("e", 0.0) or 0.0)
+    l_val = int(float(params.get("l", 0) or 0))
+    lead_in = float(params.get("lead_in", 0.0) or 0.0)
+    lead_out = float(params.get("lead_out", 0.0) or 0.0)
+    if lead_in > 0.0 or lead_out > 0.0:
+        e_val = lead_in or lead_out
+        l_val = 3 if lead_in > 0.0 and lead_out > 0.0 else (1 if lead_in > 0.0 else 2)
+    return e_val, e_val > 0.0 and l_val in (1, 3), e_val > 0.0 and l_val in (2, 3)
+
+
 def is_left_hand(value: object, default: bool = False) -> bool:
     """Analog zu is_internal_side(), aber fuer die Gewinderichtung
     (thread_hand: 'right'/'left' seit der ID-only-Umstellung statt 0/1)."""
@@ -263,6 +277,8 @@ class LocalizedValueError(ValueError):
     def __init__(self, key: str, **params: object):
         self.key = key
         self.params = {name: (f"{value:.3f}" if isinstance(value, float) else value) for name, value in params.items()}
+        # weitere Zeilen unter der Meldung als (Schluessel, Werte) - ebenfalls ID-only, z. B. geprueft Vorschlaege
+        self.extra_lines: List[Tuple[str, Dict[str, object]]] = []
         super().__init__(key + " " + " ".join(f"{name}={value}" for name, value in sorted(self.params.items())))
 
 
@@ -365,6 +381,8 @@ def sanitize_gcode_text(text: str) -> str:
         # die uebrigen G-Code-Kommentare "D" statt "?".
         "Ø": "D",
         "ø": "D",
+        # 19J: Meldungstexte mit Winkeln stehen als bestaetigte Werkzeugwarnung im Programmkopf
+        "°": " deg",
     }
     for src, repl in translit.items():
         text = text.replace(src, repl)
@@ -388,9 +406,9 @@ def _gcode_translation_catalog(lang: str) -> Dict[str, str]:
 
     Bewusst UNABHAENGIG von `translations.TranslationStore`: die haengt ueber
     `ui_registry.py` an `qtpy`, und der Generator darf keine Qt-Abhaengigkeit
-    bekommen ("Der Generator ist von Qt getrennt", siehe TODO.md - ein
-    `import gcode_utils` wuerde sonst `regenerate_all_ngc.py` und smtl.
-    Generator-Tests ohne PyQt5 zum Absturz bringen). Liest dieselben
+    bekommen (der Generator ist von Qt getrennt - ein
+    `import gcode_utils` wuerde sonst alle
+    Generator-Aufrufe ohne PyQt5 zum Absturz bringen). Liest dieselben
     `languages/*.lng`-Dateien wie die UI, mit einem eigenen trivialen Parser.
     """
     path = _GCODE_LANGUAGES_DIR / f"{lang}.lng"

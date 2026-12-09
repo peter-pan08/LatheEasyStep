@@ -1,7 +1,6 @@
-"""Zentraler Panel-Laufzeitzustand (LES-052, vierte Etappe; `adding_operation`/
-`last_add_operation_ts` bei der `_handle_add_operation()`-Extraktion nach
-`ui_flow.py` ergaenzt; `closing_window` beim Exit-Schutz (`ui_dirty.py::
-handle_window_close_event()`) ergaenzt, siehe TODO.md/CHANGELOG.md).
+"""Zentraler Panel-Laufzeitzustand (`adding_operation`/`last_add_operation_ts`
+gehoeren zu `_handle_add_operation()` in `ui_flow.py`, `closing_window` zum
+Exit-Schutz in `ui_dirty.py::handle_window_close_event()`).
 
 Ersetzt die bisherigen losen Handler-Attribute durch ein einzelnes
 typisiertes Objekt (`handler._runtime`). Qt-frei. Zehn der zwoelf Felder

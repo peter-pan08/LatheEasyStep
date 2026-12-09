@@ -42,6 +42,7 @@ def tab_label(handler, op_type: str | None) -> str:
         OpType.GROOVE: "tab.tabGroove.title",
         OpType.DRILL: "tab.tabDrill.title",
         OpType.KEYWAY: "tab.tabKeyway.title",
+        OpType.RELIEF: "tab.tabRelief.title",
     }
     return TRANSLATIONS.tr(mapping.get(op_type, "tab.tabProgram.title"), current_language(handler))
 

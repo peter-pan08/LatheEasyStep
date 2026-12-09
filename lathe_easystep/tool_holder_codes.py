@@ -4,7 +4,7 @@ Erkannt werden ausschliesslich Codefamilien, deren Bedeutung hier ausdruecklich
 hinterlegt ist. Alles andere bleibt "unbekannter Halter" (schematischer
 Rueckfall) - es wird nichts geraten.
 
-Unterstuetzte Familien (siehe README "Werkzeugvorschau"):
+Unterstuetzte Familien:
 - ISO 5608 (Aussendrehhalter, Rechteckschaft), z. B. "PCLNR2525M12":
   Klemmsystem, Plattenform, Halterform (Einstellwinkel, gerade/gekroepft),
   Freiwinkel der Platte, Ausfuehrung R/L/N, Schaft Hoehe x Breite, Laenge,
@@ -45,7 +45,7 @@ class HolderType:
 
 
 HOLDER_TYPES: Dict[str, HolderType] = {
-    # Innenstechhalter SNGR/L (Herstellerzeichnung doc/snrg halter.avif, Zeile
+    # Innenstechhalter SNGR/L (Herstellerzeichnung, Zeile
     # S10K-SNGR07): Schaft Ø10, f = 6,8 mm, L1 = 15 mm, Plattenfamilie 7GR/L,
     # abgesetzter Kopf, W = 2 mm (als maximale Stechtiefe verwendet). Die
     # Schneidenbreite der 7GR/L-Platte steht NICHT im Datenblatt.

@@ -121,6 +121,11 @@
                 <string>Keilnut</string>
                </attribute>
               </widget>
+              <widget class="QWidget" name="tabRelief">
+               <attribute name="title">
+                <string>Freistich</string>
+               </attribute>
+              </widget>
              </widget>
             </item>
             <item>

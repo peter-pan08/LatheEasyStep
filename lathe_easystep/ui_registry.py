@@ -18,11 +18,12 @@ TAB_TRANSLATIONS = {
     "tabProgram": {"de": "Programm", "en": "Program"},
     "tabFace": {"de": "Planen", "en": "Facing"},
     "tabContour": {"de": "Kontur", "en": "Contour"},
-    "tabParting": {"de": "Abspanen", "en": "Parting"},
-    "tabThread": {"de": "Gewinde", "en": "Thread"},
-    "tabGroove": {"de": "Einstich/Abstich", "en": "Groove/Parting"},
+    "tabParting": {"de": "Abspanen", "en": "Stock removal"},
+    "tabThread": {"de": "Gewinde", "en": "Threading"},
+    "tabGroove": {"de": "Einstich/Abstich", "en": "Grooving/Parting-off"},
     "tabDrill": {"de": "Bohren", "en": "Drilling"},
     "tabKeyway": {"de": "Keilnut", "en": "Keyway"},
+    "tabRelief": {"de": "Freistich", "en": "Relief groove"},
 }
 
 
@@ -91,6 +92,8 @@ UI_TEXT_KEYS = {
     "label_language": "text.label_language",
     "label_program_spindle_mode": "text.label_program_spindle_mode",
     "label_program_spindle_max_rpm": "text.label_program_spindle_max_rpm",
+    "btn_machine_profile": "text.btn_machine_profile",
+    "label_machine_profile_status": "text.label_machine_profile_status",
     "label_face_spindle_mode": "text.label_program_spindle_mode",
     "label_face_cutting_speed": "text.label_cutting_speed",
     "label_parting_spindle_mode": "text.label_program_spindle_mode",
@@ -190,8 +193,17 @@ UI_TEXT_KEYS = {
     "label_thread_spring_passes": "text.label_thread_spring_passes",
     "label_thread_e": "text.label_thread_e",
     "label_thread_l": "text.label_thread_l",
+    "label_relief_orientation": "text.label_relief_orientation",
+    "label_relief_mode": "text.label_relief_mode",
+    "label_relief_major_diameter": "text.label_relief_major_diameter",
+    "label_relief_pitch": "text.label_relief_pitch",
+    "label_relief_bore_diameter": "text.label_relief_bore_diameter",
+    "label_relief_face_z": "text.label_relief_face_z",
+    "label_relief_direction": "text.label_relief_direction",
+    "label_relief_info": "text.label_relief_info",
+    "relief_hint": "text.relief_hint",
     "label_thread_relief_mode": "text.label_thread_relief_mode",
-    "label_thread_relief_norm": "text.label_thread_relief_norm",
+    "label_thread_relief_surface": "text.label_thread_relief_surface",
     "label_thread_optional_stop_before": "text.label_thread_optional_stop_before",
     "thread_optional_stop_before": "text.thread_optional_stop_before",
     "label_groove_tool": "text.label_groove_tool",
@@ -266,7 +278,8 @@ TAB_TITLE_KEYS = {
     "tabThread": "tab.tabThread.title",
     "tabGroove": "tab.tabGroove.title",
     "tabDrill": "tab.tabDrill.title",
-    "tabKeyway": "tab.tabKeyway.title"
+    "tabKeyway": "tab.tabKeyway.title",
+    "tabRelief": "tab.tabRelief.title"
 }
 
 UI_TOOLTIP_KEYS = {
@@ -293,6 +306,7 @@ UI_TOOLTIP_KEYS = {
     "program_chuck_z_limit": "tooltip.program_chuck_z_limit",
     "program_spindle_mode": "tooltip.program_spindle_mode",
     "program_spindle_max_rpm": "tooltip.program_spindle_max_rpm",
+    "btn_machine_profile": "tooltip.btn_machine_profile",
     "face_spindle_mode": "tooltip.program_spindle_mode",
     "face_cutting_speed": "tooltip.cutting_speed",
     "parting_spindle_mode": "tooltip.program_spindle_mode",
@@ -335,8 +349,15 @@ UI_TOOLTIP_KEYS = {
     "thread_spring_passes": "tooltip.thread_spring_passes",
     "thread_e": "tooltip.thread_e",
     "thread_l": "tooltip.thread_l",
+    "relief_orientation": "tooltip.relief_orientation",
+    "relief_mode": "tooltip.relief_mode",
+    "relief_major_diameter": "tooltip.relief_major_diameter",
+    "relief_pitch": "tooltip.relief_pitch",
+    "relief_bore_diameter": "tooltip.relief_bore_diameter",
+    "relief_face_z": "tooltip.relief_face_z",
+    "relief_direction": "tooltip.relief_direction",
     "thread_relief_mode": "tooltip.thread_relief_mode",
-    "thread_relief_norm": "tooltip.thread_relief_norm",
+    "thread_relief_surface": "tooltip.thread_relief_surface",
     "thread_optional_stop_before": "tooltip.thread_optional_stop_before",
     "parting_contour": "tooltip.parting_contour",
     "parting_side": "tooltip.parting_side",
@@ -823,28 +844,58 @@ COMBO_ITEM_REGISTRY = {
             "combo.thread_hand.left"
         ]
     ],
+    "relief_orientation": [
+        [
+            "external",
+            "combo.relief_orientation.external"
+        ],
+        [
+            "internal",
+            "combo.relief_orientation.internal"
+        ]
+    ],
+    "relief_mode": [
+        [
+            "normal",
+            "combo.relief_mode.normal"
+        ],
+        [
+            "short",
+            "combo.relief_mode.short"
+        ]
+    ],
+    "relief_direction": [
+        [
+            "plus",
+            "combo.relief_direction.plus"
+        ],
+        [
+            "minus",
+            "combo.relief_direction.minus"
+        ]
+    ],
     "thread_relief_mode": [
         [
             "off",
             "combo.thread_relief_mode.off"
         ],
         [
-            "suggest_din_relief",
-            "combo.thread_relief_mode.suggest_din_relief"
+            "normal",
+            "combo.thread_relief_mode.normal"
+        ],
+        [
+            "short",
+            "combo.thread_relief_mode.short"
         ]
     ],
-    "thread_relief_norm": [
+    "thread_relief_surface": [
         [
-            "din76_a",
-            "combo.thread_relief_norm.din76_a"
+            "nominal",
+            "combo.thread_relief_surface.nominal"
         ],
         [
-            "din76_b",
-            "combo.thread_relief_norm.din76_b"
-        ],
-        [
-            "din76_c",
-            "combo.thread_relief_norm.din76_c"
+            "actual",
+            "combo.thread_relief_surface.actual"
         ]
     ],
     "thread_coolant": [

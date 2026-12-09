@@ -15,6 +15,7 @@ TAB_UI_FILES: Dict[str, str] = {
     "tabGroove": "tabGroove.ui",
     "tabDrill": "tabDrill.ui",
     "tabKeyway": "tabKeyway.ui",
+    "tabRelief": "tabRelief.ui",
 }
 
 # LES-024: Step-Liste/Programmverwaltung als eigenes Panel-Modul, nach

@@ -1,18 +1,20 @@
-"""Pruefergebnisse A/B/C fuer die Werkzeuggeometrie und die ausdrueckliche Anwenderfreigabe (Qt-frei).
+"""Werkzeugwarnungen mit ausdruecklicher Bestaetigung durch den Bediener (Qt-frei), 19J.
 
-A - geometrisch geprueft und zulaessig: normale Generierung (kein Eintrag hier).
-B - Geometrie nicht ausreichend bekannt: die Eignung des Werkzeugs laesst sich mit den vorhandenen
-    Daten nicht feststellen. Die Generierung bricht ab (wie bisher) - ausser der Anwender hat genau
-    diese Befunde ausdruecklich freigegeben (siehe unten).
-C - nachweislich unzulaessig oder ungueltig: jede andere Ablehnung des Generators (ungueltige
-    Parameter, bekannte Kanten/Platten, die nicht passen, geometrisch unmoegliche Bearbeitung ...).
-    Sie laufen unveraendert als gewoehnliche Fehler und kennen keine Freigabe.
+Grundregel: der Bediener waehlt das Werkzeug. Werkzeugbezogene Befunde - die Werkzeugdaten der
+LinuxCNC-Tabelle reichen fuer eine Pruefung nicht aus (I/J/Q fehlen oder widersprechen sich) ODER die
+Pruefung erkennt einen Widerspruch zwischen Werkzeug und Bearbeitung (Schneidenlage, Plattenkoerper,
+Plattenbreite, Kollision des Gewindewerkzeugs ...) - sperren nicht endgueltig: sie laufen ueber
+`gate_unverified()`, werden in EINEM Dialog erklaert und gelten nach Bestaetigung fuer genau diesen
+Programmstand. Danach wird der NC-Code mit unveraenderten Werkzeugdaten erzeugt; die bestaetigten
+Befunde stehen als WARN-Kommentare im Programm. Grund `conflict`: erkannter Widerspruch (der Befund
+traegt die Parameter der Meldung); die uebrigen Gruende: Daten fuer die Pruefung unvollstaendig.
 
-Nur Pruefungen, die ausschliesslich an fehlenden oder widerspruechlichen WERKZEUGDATEN der
-LinuxCNC-Tabelle (I/J/Q) scheitern, rufen `gate_unverified()` auf. Datengrundlage fuer
-Sicherheitsentscheidungen sind ausschliesslich die Werte der Werkzeugtabelle; ISO-/Halterangaben
-im Kommentar und die Geometrie des Werkzeugpiktogramms (`tool_pictogram`) werden hier nie
-verwendet (Test: keine Importe in den Generatormodulen).
+Alle anderen Ablehnungen bleiben gewoehnliche Fehler ohne Freigabe: ungueltige oder fehlende Parameter,
+NC-Geometrie, die LinuxCNC nicht ausfuehren kann, Futter-Sperrzone (Maschinenschutz) und Fahrwege, die
+unabhaengig vom Werkzeug ins Material fuehren (Eingabe-/Geometriefehler, keine Werkzeugwahl).
+Datengrundlage sind ausschliesslich die Werte der Werkzeugtabelle; ISO-/Halterangaben im Kommentar
+und die Geometrie des Werkzeugpiktogramms (`tool_pictogram`) werden hier nie verwendet (Test: keine
+Importe in den Generatormodulen).
 
 Freigabe: `generate_program_gcode` kennt drei Modi ueber `program_settings["unverified_geometry_ack"]`:
 - fehlt / None ("strict"): B-Pruefungen werfen `UnverifiedToolGeometryError` (gleicher Schluessel und
@@ -49,6 +51,7 @@ REASON_IJ_DEGENERATE = "ij_degenerate"      # I = J oder >= 180 Grad: kein Platt
 REASON_IJ_CONTRADICTS_Q = "ij_contradicts_q"  # I/J passen nicht zur Schneidenlage Q
 REASON_NO_TOOL = "tool_not_in_table"
 REASON_IJ_VALID = "ij_valid"
+REASON_CONFLICT = "conflict"                 # 19J: erkannter Widerspruch Werkzeug/Bearbeitung (Meldung in `params`)
 
 
 def _num(value: object) -> Optional[float]:
@@ -98,6 +101,14 @@ class GeometryFinding:
     front: Optional[float] = None
     back: Optional[float] = None
     contradictory: bool = False   # I/J vorhanden, aber widerspruechlich (nicht nur fehlend)
+    params: Tuple[Tuple[str, str], ...] = ()   # Werte der Meldung `key` (Anzeige, Kommentar, Fingerabdruck)
+    # Korrekturwert (Schrittparameter, Wert), den die Pruefung selbst berechnet hat - im Dialog editierbar angeboten,
+    # nie automatisch uebernommen (19J-2). Leer: keine fachlich begruendete Korrektur.
+    correction: Optional[Tuple[str, float]] = None
+
+    @property
+    def message_params(self) -> Dict[str, str]:
+        return dict(self.params)
 
     def as_json(self) -> Dict[str, object]:
         return dataclasses.asdict(self)
@@ -181,21 +192,26 @@ def make_gate(ack: object) -> GeometryGate:
 
 
 def gate_unverified(settings: Optional[Dict[str, object]], key: str, *, tool: int, skipped: Sequence[str],
-                    reason: Optional[str] = None, tool_info: object = None, **params: object) -> None:
-    """Klasse-B-Pruefung konnte mangels Werkzeugdaten nicht durchgefuehrt werden. "strict": wirft die
-    bisherige Ablehnung. "collect"/"ack": protokolliert den Befund und kehrt zurueck - der Aufrufer
-    ueberspringt dann genau diese eine Pruefung, alle anderen laufen weiter."""
+                    reason: Optional[str] = None, tool_info: object = None,
+                    correction: Optional[Tuple[str, float]] = None, **params: object) -> None:
+    """Werkzeugbezogener Befund (Daten unvollstaendig oder - `reason=REASON_CONFLICT` - erkannter Widerspruch).
+    "strict": wirft die Meldung `key` (freigebbar). "collect"/"ack": protokolliert den Befund und kehrt zurueck -
+    der Aufrufer erzeugt dann mit unveraenderten Werkzeugdaten weiter, alle anderen Pruefungen laufen weiter."""
     gate = gate_for(settings)
     info = tool_info if tool_info is not None else ((settings or {}).get("tools") or {}).get(tool)
     reason = reason or classify_ij(info)
+    error = UnverifiedToolGeometryError(key, None, tool=tool, **params)
     finding = GeometryFinding(
         key=key, tool=int(tool), step=gate.step if gate else 0, op_type=gate.op_type if gate else "",
         reason=reason, skipped=tuple(skipped),
         q=int(_num(_field(info, "q"))) if _num(_field(info, "q")) is not None else None,
         front=_num(_field(info, "front_angle")), back=_num(_field(info, "back_angle")),
-        contradictory=reason in (REASON_IJ_CONTRADICTS_Q, REASON_IJ_DEGENERATE))
+        contradictory=reason in (REASON_IJ_CONTRADICTS_Q, REASON_IJ_DEGENERATE),
+        params=tuple(sorted((name, str(value)) for name, value in error.params.items())),
+        correction=(str(correction[0]), round(float(correction[1]), 3)) if correction else None)
     if gate is None or not gate.active:
-        raise UnverifiedToolGeometryError(key, finding, tool=tool, **params)
+        error.finding = finding
+        raise error
     gate.record(finding)
 
 
@@ -208,7 +224,7 @@ class GeometryReview:
 
 __all__ = [
     "ACK_COLLECT", "ACK_KEY", "GATE_KEY", "GeometryFinding", "GeometryGate", "GeometryReview", "MODE_ACK",
-    "MODE_COLLECT", "MODE_STRICT", "REASON_IJ_CONTRADICTS_Q", "REASON_IJ_DEGENERATE",
+    "MODE_COLLECT", "MODE_STRICT", "REASON_CONFLICT", "REASON_IJ_CONTRADICTS_Q", "REASON_IJ_DEGENERATE",
     "REASON_IJ_MISSING", "REASON_IJ_VALID", "REASON_IJ_ZERO", "REASON_NO_TOOL", "UnverifiedToolGeometryError",
     "classify_ij", "digest", "gate_for", "gate_unverified", "make_gate", "unverified_cause",
 ]

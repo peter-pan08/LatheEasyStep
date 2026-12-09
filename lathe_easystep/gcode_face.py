@@ -9,7 +9,7 @@ from .gcode_roughing import contour_sub_from_primitives
 from .gcode_safety import _motion_state, activate_pending_css
 from .contour_features import primitive_to_points
 from .tool_geometry import edge_into_generated_surface
-from .tool_geometry_gate import gate_unverified
+from .tool_geometry_gate import REASON_CONFLICT, gate_unverified
 from .numeric import finite_float, validate_finite_data
 from .nc_arc import primitive_arc_problem
 
@@ -40,8 +40,9 @@ def _reject_face_nose_outside_cutting_side(settings, tool_num: int, end_x: float
         bore = known_material_x(settings, end_z + 0.05, False, xi)
         stub = bore is None or bore < end_x - 1e-6
     if over_z > 1e-9 or stub:
-        raise LocalizedValueError("message.face.nose_outside_cutting_side", tool=tool_num, orientation=orientation,
-                                  radius=radius, over_z=over_z, over_x=over_x if stub else 0.0)
+        gate_unverified(settings, "message.face.nose_outside_cutting_side", tool=tool_num,
+                        skipped=("nose_cutting_side",), reason=REASON_CONFLICT, orientation=orientation,
+                        radius=radius, over_z=over_z, over_x=over_x if stub else 0.0)
 
 
 def _reject_face_start_inside_material(settings, tool_num: int, start_x: float, start_z: float,
@@ -88,13 +89,14 @@ def _reject_face_edge_below_face(settings, tool_num: int) -> None:
     found = edge_into_generated_surface(info, True, facing=True)
     if found is None:
         return
+    # 19J: eine Warnung mit Bestaetigung - erkannt (I/J bekannt: `conflict`) oder nur aus dem Q-Sektor vermutet
+    # (I/J fehlen: nicht pruefbar)
     if found.get("known"):
-        raise LocalizedValueError("message.face.tool_cuts_into_body", tool=tool_num,
-                                  front=found["front"], back=found["back"])
-    # Klasse B: ohne gueltige I/J ist nur der Q-Sektor bekannt - ob der Plattenkoerper in
-    # Schnittrichtung liegt, laesst sich nicht pruefen. Ohne Freigabe Ablehnung wie bisher.
-    gate_unverified(settings, "message.face.tool_may_cut_into_body", tool=tool_num, q=int(found["q"]),
-                    skipped=("face_edge_into_surface",), tool_info=info)
+        gate_unverified(settings, "message.face.tool_cuts_into_body", tool=tool_num, skipped=("face_edge_into_surface",),
+                        reason=REASON_CONFLICT, tool_info=info, front=found["front"], back=found["back"])
+    else:
+        gate_unverified(settings, "message.face.tool_may_cut_into_body", tool=tool_num, q=int(found["q"]),
+                        skipped=("face_edge_into_surface",), tool_info=info)
 
 
 def _face_cycle_audit_lines(start_x: float, start_z: float, profile, allow: float, increment: float,

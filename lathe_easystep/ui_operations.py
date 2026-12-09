@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from qtpy import QtCore, QtWidgets
 
-from .ui_contour import RELIEF_NORMS, RELIEF_THREAD_SIZES
+from .ui_contour import RELIEF_THREAD_SIZES, populate_relief_form_combo
+from .contour_logic import RELIEF_UNDECIDED, normalize_relief_surface, normalize_thread_relief_mode
 from .model import OpType, Operation
-from .ui_visibility import update_thread_relief_visibility
+from .ui_visibility import update_relief_op_visibility, update_thread_relief_visibility
 from .ui_helpers import current_language as _lang, populate_combo as _populate_combo
 from .translations import TRANSLATIONS
 
@@ -74,10 +75,14 @@ def load_operation_params_to_form(handler, op: Operation) -> None:
         widget.blockSignals(True)
         val = op.params[key]
         if op.op_type == OpType.THREAD and key == "relief_mode":
-            val = {"suggest": "suggest_din_relief", "auto": "suggest_din_relief",
-                   "automatic": "suggest_din_relief"}.get(val, val)
-        if op.op_type == OpType.THREAD and key == "relief_norm":
-            val = {"DIN 76-A": "din76_a", "DIN 76-B": "din76_b", "DIN 76-C": "din76_c"}.get(val, val)
+            val = normalize_thread_relief_mode(val)
+            if val == RELIEF_UNDECIDED:
+                # unbekannte Altdaten: keine Auswahl anzeigen, nichts raten - der Anwender waehlt (NC bleibt gesperrt)
+                widget.setCurrentIndex(-1)
+                widget.blockSignals(False)
+                continue
+        if op.op_type == OpType.THREAD and key == "relief_surface":
+            val = normalize_relief_surface(val)
         if isinstance(widget, QtWidgets.QComboBox):
             if key == "slice_strategy":
                 # slice_strategy has domain-specific codes (1=parallel_x,
@@ -158,6 +163,8 @@ def load_operation_params_to_form(handler, op: Operation) -> None:
 
     if op.op_type == OpType.THREAD:
         update_thread_relief_visibility(handler)
+    elif op.op_type == OpType.RELIEF:
+        update_relief_op_visibility(handler)
     if op.op_type == OpType.CONTOUR:
         _load_contour_operation_to_form(handler, op)
         return
@@ -240,7 +247,7 @@ def _load_contour_operation_to_form(handler, op: Operation) -> None:
             feature = seg.get("feature") if isinstance(seg.get("feature"), dict) else {}
             feature_type = str(feature.get("feature_type") or "none").strip().lower()
             thread_size_txt = str(feature.get("thread_size") or "").strip().upper()
-            norm_txt = str(feature.get("norm") or "").strip()
+            relief_form = str(feature.get("relief_mode") or "").strip().lower()
             side_data = "internal" if bool(feature.get("internal")) or str(feature.get("side") or "").strip().lower() in ("internal", "inner") else "external"
             orient_data = "start" if str(feature.get("orientation") or "end").strip().lower() == "start" else "end"
             lang = _lang(handler)
@@ -279,12 +286,7 @@ def _load_contour_operation_to_form(handler, op: Operation) -> None:
             table.setCellWidget(row, 7, thread_combo)
 
             norm_combo = QtWidgets.QComboBox()
-            norm_combo.addItem("", "")
-            for value in RELIEF_NORMS:
-                norm_combo.addItem(value, value)
-            if norm_txt:
-                idx = norm_combo.findData(norm_txt, QtCore.Qt.UserRole)
-                norm_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            populate_relief_form_combo(norm_combo, lang, relief_form)
             norm_combo.currentIndexChanged.connect(handler._handle_contour_table_change)
             table.setCellWidget(row, 8, norm_combo)
 

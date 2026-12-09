@@ -21,7 +21,7 @@ Das Modell ist ein Rechenmodell, KEIN Ersatz fuer den Interpreter:
   Korrektureintritt, im Programm bereits bestaetigt), der Abwahlweg laenger als 2r (bestehende Regel).
 - Darueber liegt eine ausdrueckliche, NICHT kalibrierte Reserve (`RESERVE_OFFSET_ARC_MM`, `RESERVE_REMAINING_MM`),
   weil keine Interpretermessreihe vorliegt. Faelle, die nur an der Reserve scheitern, tragen `hard=False` und sind
-  in doc/RADIUSKORREKTUR_INNENFREISTICH.md als lokal zu pruefen gefuehrt (moeglicherweise unnoetig gesperrt).
+  als lokal zu pruefen gefuehrt (moeglicherweise unnoetig gesperrt).
 - Konkave Uebergaenge werden mit der exakten Linien-Formel r*tan(Delta/2) abgezogen; bei Bogenbeteiligung ist das eine
   Naeherung ueber den Tangentenwinkel.
 Ein bestandener Check beweist weder die Interpreter-Akzeptanz noch die Massgenauigkeit.

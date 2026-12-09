@@ -4,12 +4,12 @@ import math
 import re
 from typing import Dict, List, Optional, Tuple
 
-from .gcode_utils import LocalizedValueError, float_or_none, gcode_comment, get_tool_number, resolve_internal_safe_x, resolve_retract_plane, sanitize_comment_text
+from .gcode_utils import float_or_none, gcode_comment, get_tool_number, resolve_internal_safe_x, resolve_retract_plane, sanitize_comment_text
 from .model import OpType, Operation
 from .motion_state import MotionState, SpindleState
 from .numeric import finite_float, whole_number
 from .tool_geometry import _field
-from .tool_geometry_gate import gate_unverified
+from .tool_geometry_gate import REASON_CONFLICT, gate_unverified
 
 
 def _motion_state(settings: Dict[str, object] | None) -> MotionState:
@@ -597,16 +597,12 @@ def external_step_audit(op_lines: List[str], settings: Dict[str, object] | None,
             audited.extend(expansion[text])
             continue
         if checked and re.match(r"G7[0-6](\.\d)?\b|G8[0-9](\.\d)?\b", text):
-            if reach.get("known"):
-                # Kante aus gueltigen I/J bekannt, aber der Zyklus nicht pruefbar: Grenze des
-                # Pruefmodells, keine unbekannte Werkzeuggeometrie - bleibt Ablehnung (Klasse C).
-                raise LocalizedValueError("message.program.rear_edge_cycle_unchecked", tool=tool_num,
-                                          cycle=text.split()[0])
-            # Klasse B: die Kante hinter der Spitze ist nur aus Q vermutet (keine gueltigen I/J).
-            # Ohne Freigabe Ablehnung wie bisher; mit Freigabe bleiben die Zyklus-Eilgaenge
-            # ungeprueft, alle uebrigen Eilgaenge des Steps werden weiter ausgewertet.
+            # 19J: EINE Werkzeugwarnung - Kante hinter der Spitze aus I/J bekannt (Zyklus vom Pruefmodell nicht
+            # nachrechenbar) oder nur aus Q vermutet. Mit Bestaetigung bleiben die Zyklus-Eilgaenge ungeprueft, alle
+            # uebrigen Eilgaenge des Steps werden weiter ausgewertet.
             gate_unverified(settings, "message.program.rear_edge_cycle_unchecked", tool=tool_num,
-                            skipped=("rear_edge_cycle_clearance",), tool_info=info, cycle=text.split()[0])
+                            skipped=("rear_edge_cycle_clearance",), tool_info=info, cycle=text.split()[0],
+                            reason=REASON_CONFLICT if reach.get("known") else None)
         audited.append(line)
     op_lines = audited
     if start is None:                                       # nach dem Wechsel: Wechselpunkt, sofern von LES angefahren

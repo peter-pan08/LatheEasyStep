@@ -80,14 +80,14 @@ def collect_contour_segments(self) -> List[Dict[str, object]]:
             feature_type = "din_relief"
 
         thread_size = ""
-        norm = ""
+        relief_form = ""
         side = "external"
         orientation = "end"
         try:
             if thread_widget is not None and hasattr(thread_widget, "currentData"):
                 thread_size = str(thread_widget.currentData() or "").strip().upper()
             if norm_widget is not None and hasattr(norm_widget, "currentData"):
-                norm = str(norm_widget.currentData() or "").strip()
+                relief_form = str(norm_widget.currentData() or "").strip().lower()
             if side_widget is not None and hasattr(side_widget, "currentData"):
                 side_txt = str(side_widget.currentData() or "").strip().lower()
                 side = "internal" if side_txt == "internal" else "external"
@@ -119,7 +119,7 @@ def collect_contour_segments(self) -> List[Dict[str, object]]:
             seg["feature"] = {
                 "feature_type": feature_type,
                 "thread_size": thread_size,
-                "norm": norm,
+                "relief_mode": relief_form if relief_form in ("normal", "short") else "undecided",
                 "side": side,
                 "internal": side == "internal",
                 "orientation": orientation,

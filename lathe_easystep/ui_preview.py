@@ -7,8 +7,8 @@ from .checks import format_warning, validate_program_setup
 from .contour_features import normalize_relief_mode
 from .contour_logic import (
     build_contour_variants,
+    relief_source_spec,
     thread_relief_for_contour,
-    thread_relief_spec,
     validate_contour_segments_for_profile,
 )
 from .gcode_safety import get_machine_limit_warnings
@@ -335,10 +335,8 @@ def collect_preview_state(
             contour_params = dict(contour_op.params)
             reliefs = []
             for thread_op in handler.model.operations:
-                if thread_op.op_type != OpType.THREAD:
-                    continue
                 try:
-                    relief = thread_relief_spec(thread_op.params)
+                    relief = relief_source_spec(thread_op)
                 except ValueError:
                     continue
                 if relief is not None and bool(relief.get("internal")) == side_internal:
@@ -423,10 +421,8 @@ def collect_preview_state(
             side_internal = str(params.get("side", 0)).strip().lower() in ("1", "inside", "internal", "innen", "id")
             reliefs = []
             for op in handler.model.operations:
-                if op.op_type != OpType.THREAD:
-                    continue
                 try:
-                    relief = thread_relief_spec(op.params)
+                    relief = relief_source_spec(op)
                 except ValueError:
                     continue
                 if relief is not None and bool(relief.get("internal")) == side_internal:

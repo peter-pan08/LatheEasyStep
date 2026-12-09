@@ -268,8 +268,7 @@ RGB-Farbe, Linienbreite und ein Qt-freier Stilname (`solid`/`dash`/
 nur noch aus dieser Liste. `label_key` statt `label`, damit dieses Modul
 Qt-frei bleibt (`translations.py` importiert transitiv `qtpy` ueber
 `ui_static.py` und wuerde diese Garantie brechen) - `preview_widget.py` loest
-den Schluessel beim Zeichnen auf (ID-only-Vollaudit 2026-09-21, siehe
-TODO.md LES-044)."""
+den Schluessel beim Zeichnen auf."""
 
 
 PREVIEW_DRAW_STYLES: Dict[str, Dict[str, object]] = {
@@ -411,7 +410,7 @@ STATUS_BOX_STYLE: Dict[str, object] = {
 Fuellfarbe inkl. Alpha, Textfarbe, Kopfzeile) - analog zu LEGEND_ENTRIES.
 `paintEvent()` konstruiert daraus nur noch `QPen`/`QColor`/`QBrush`.
 `header_key` statt `header` - `preview_widget.py` loest den `.lng`-Schluessel
-beim Zeichnen auf (ID-only-Vollaudit 2026-09-21, siehe TODO.md LES-044)."""
+beim Zeichnen auf."""
 
 
 def status_message_layout(messages, *, widget_width: float) -> Dict[str, object] | None:
@@ -1462,8 +1461,7 @@ def build_chuck_nogo_primitives(program: Dict[str, Any]) -> List[Dict[str, Any]]
 # preview_widget.py (LathePreviewWidget) extrahiert - keine QPainter-Aufrufe,
 # keine Widget-Seiteneffekte. Die Widget-Methoden bleiben als duenne
 # Delegierungen bestehen, damit Seiten- und Schnittansicht weiterhin
-# dieselbe Datenquelle (op.path) nutzen und nicht auseinanderlaufen koennen
-# (siehe TODO.md/CHANGELOG.md LES-034 "komplexe Endgeometrien vergleichen").
+# dieselbe Datenquelle (op.path) nutzen und nicht auseinanderlaufen koennen.
 
 def interp_x_hits_at_z(path: List[Point], z: float) -> List[float]:
     """Alle X-Treffer eines Punktpfads bei einem festen Z, aufsteigend und

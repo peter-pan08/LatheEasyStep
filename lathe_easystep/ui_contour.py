@@ -5,7 +5,7 @@ from qtpy import QtCore, QtGui, QtWidgets
 from .contour_logic import contour_points, validate_contour_segments_for_profile
 from .model import OpType
 from .preview_geometry import build_contour_path
-from .presets import RELIEF_NORMS, relief_thread_sizes
+from .presets import relief_thread_sizes
 from .translations import TRANSLATIONS
 from .ui_helpers import current_language as _lang, populate_combo as _populate_combo
 from .comments import update_auto_comment
@@ -28,6 +28,10 @@ CONTOUR_FEATURE_OPTIONS = [
     ("none", "runtime.contour.feature.none"),
     ("din_relief", "runtime.contour.feature.din_relief"),
 ]
+CONTOUR_RELIEF_FORM_OPTIONS = [
+    ("normal", "combo.thread_relief_mode.normal"),
+    ("short", "combo.thread_relief_mode.short"),
+]
 CONTOUR_SIDE_OPTIONS = [
     ("external", "runtime.contour.side.external"),
     ("internal", "runtime.contour.side.internal"),
@@ -36,6 +40,16 @@ CONTOUR_ORIENTATION_OPTIONS = [
     ("end", "runtime.contour.orientation.end"),
     ("start", "runtime.contour.orientation.start"),
 ]
+
+
+def populate_relief_form_combo(combo, lang: str, current: object = None) -> None:
+    """Form des Konturfreistichs: leer (noch nicht gewaehlt = "undecided", keine NC-Erzeugung), Normal oder Kurz.
+    Ohne bekannte Wahl bleibt der leere Eintrag gewaehlt - LES nimmt keine Form an."""
+    _populate_combo(combo, CONTOUR_RELIEF_FORM_OPTIONS, lang, current_value=current, allow_empty=True)
+    if str(current or "").strip().lower() not in {value for value, _key in CONTOUR_RELIEF_FORM_OPTIONS}:
+        combo.blockSignals(True)
+        combo.setCurrentIndex(0)
+        combo.blockSignals(False)
 
 
 def _combo_data_or_default(combo, default: str = "") -> str:
@@ -306,7 +320,7 @@ def init_contour_table(handler) -> None:
             TRANSLATIONS.tr("runtime.contour.header.arc", lang),
             TRANSLATIONS.tr("runtime.contour.header.feature", lang),
             TRANSLATIONS.tr("runtime.contour.header.thread", lang),
-            TRANSLATIONS.tr("runtime.contour.header.standard", lang),
+            TRANSLATIONS.tr("runtime.contour.header.relief_form", lang),
             TRANSLATIONS.tr("runtime.contour.header.side", lang),
             TRANSLATIONS.tr("runtime.contour.header.location", lang),
         ]
@@ -476,9 +490,7 @@ def handle_contour_add_segment(handler) -> None:
     thread_combo.currentIndexChanged.connect(handler._handle_contour_table_change)
     table.setCellWidget(row, 7, thread_combo)
     norm_combo = QtWidgets.QComboBox()
-    norm_combo.addItem("", "")
-    for value in RELIEF_NORMS:
-        norm_combo.addItem(value, value)
+    populate_relief_form_combo(norm_combo, _lang(handler))
     norm_combo.currentIndexChanged.connect(handler._handle_contour_table_change)
     table.setCellWidget(row, 8, norm_combo)
     side_combo = QtWidgets.QComboBox()

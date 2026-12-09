@@ -7,6 +7,7 @@ from .model import Operation
 from .gcode_utils import LocalizedValueError, float_or_none, gcode_comment, get_param_float, get_param_int, validate_internal_x_limit
 from .gcode_safety import _motion_state, _spindle_state, activate_pending_css, get_safe_position
 from .numeric import finite_float, validate_finite_data
+from .tool_geometry_gate import REASON_CONFLICT, gate_unverified
 
 
 def groove_sub_definition() -> List[str]:
@@ -275,26 +276,32 @@ def generate_groove_gcode(
     if "use_tool_width" in p and not use_tool_width:
         # "Werkzeugbreite separat angeben" aus: das dann verborgene Feld
         # darf weder abbrechen noch die o220-Schrittbreite bestimmen
-        # (gleiche Semantik wie checks._check_tool_width_matches_operation).
         wtool = None
     if use_tool_width and wtool is not None:
         if wtool < 0.0:
             raise ValueError("GROOVE: Werkzeugbreite darf nicht negativ sein.")
+    manual_width = wtool is not None
+    width_key = next((key for key in ("wtool", "W_tool", "tool_width", "cutting_width", "groove_cutting_width")
+                      if p.get(key) not in (None, "")), None)
     if wtool is None:
         wtool = wnut
-        # Praxis-Audit 2026-10-02 (F8): ohne separate Werkzeugbreite gilt die
-        # Nutbreite als Plattenbreite. Ist die Plattenbreite aus der
-        # Werkzeugtabelle bekannt und weicht ab, stach eine breitere Platte
-        # beidseitig in die Nutflanken bzw. eine schmalere liess die Nut zu
-        # schmal - ablehnen statt still falsch.
-        tool_info = (settings.get("tools") or {}).get(get_tool_number(p))
-        getter = getattr(tool_info, "get", None)
-        insert_width = float_or_none(getter("insert_width_mm") if callable(getter)
-                                     else getattr(tool_info, "insert_width_mm", None))
-        if insert_width is not None and insert_width > 0.0 and abs(insert_width - wnut) > 0.05:
-            raise LocalizedValueError("message.groove.insert_width_differs", tool=get_tool_number(p),
-                                      insert_width=insert_width, width=wnut)
     wtool = finite_float(wtool, "GROOVE Werkzeugbreite")
+    # Praxis-Audit 2026-10-02 (F8) / 19J: weicht die Plattenbreite der Werkzeugtabelle von der verwendeten Breite ab
+    # (Nutbreite ohne "Werkzeugbreite separat angeben", sonst die eingetragene Werkzeugbreite), stiche eine breitere
+    # Platte in die Nutflanken bzw. bliebe die Nut zu schmal - EINE Pruefung (frueher zusaetzlich eine Warnung der
+    # Programmpruefung fuer die eingetragene Breite), bestaetigungspflichtige Werkzeugwarnung.
+    tool_info = (settings.get("tools") or {}).get(get_tool_number(p))
+    getter = getattr(tool_info, "get", None)
+    insert_width = float_or_none(getter("insert_width_mm") if callable(getter)
+                                 else getattr(tool_info, "insert_width_mm", None))
+    if insert_width is not None and insert_width > 0.0 and abs(insert_width - wtool) > 0.05:
+        # 19J-2: nur die EINGETRAGENE Werkzeugbreite ist als Korrektur angeboten (Tabellenwert); die Nutbreite ist
+        # Werkstueckgeometrie und wird nie aus dem Werkzeug vorgeschlagen
+        gate_unverified(settings, "message.groove.tool_width_differs" if manual_width
+                        else "message.groove.insert_width_differs", tool=get_tool_number(p),
+                        skipped=("insert_width",), reason=REASON_CONFLICT, tool_info=tool_info,
+                        correction=(width_key, insert_width) if manual_width and width_key else None,
+                        insert_width=insert_width, width=wtool)
 
     # Abstich (Funktionsaudit 2026-09-29, Eingaben X0/Z0/X1/FR/SR/X2): Z ist die Kante des Fertigteils - die Stechbreite
     # liegt immer auf der Futterseite, die Fertiglaenge aendert sich nicht um

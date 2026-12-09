@@ -3,12 +3,15 @@ from __future__ import annotations
 import os
 import re
 import time
+from copy import deepcopy
 
 from qtvcp.core import Action
 from qtpy import QtCore, QtWidgets
 
-from .gcode_program import review_unverified_tool_geometry
-from .gcode_utils import is_internal_side, is_left_hand
+from .gcode_program import GENERATION_NOTES_KEY, review_machine_limits, review_unverified_tool_geometry
+from .machine_limits import REPORT_SINK_KEY as MACHINE_REPORT_SINK_KEY
+from .contour_logic import normalize_thread_relief_mode
+from .gcode_utils import is_internal_side, is_left_hand, localized_cause
 from .tool_geometry_gate import ACK_KEY
 from .model import Operation, OpType
 from .comments import is_generated_comment, update_auto_comment
@@ -180,32 +183,92 @@ def _prepare_gcode_generation(handler) -> None:
     # footer_lines wird bewusst NICHT mehr hier gesetzt (vormals immer die
     # Werkzeugwechselposition, unabhaengig von park_mode) - das hat die
     # bereits vorhandene Parkmodus-Logik in get_end_park_lines()
-    # (gcode_safety.py) faktisch unerreichbar gemacht, siehe TODO.md/
-    # CHANGELOG.md. generate_program_gcode() ruft get_end_park_lines()
+    # (gcode_safety.py) faktisch unerreichbar gemacht.
+    # generate_program_gcode() ruft get_end_park_lines()
     # jetzt wieder tatsaechlich auf, sobald program_settings["footer_lines"]
     # leer ist.
 
 
 
-def build_gcode_lines(handler, unverified_ack=None):
+def build_gcode_lines(handler, unverified_ack=None, machine_ack=None):
     """Regulaere Erzeugung. `unverified_ack` ist das Freigabe-Token eines Sammellaufs
     (`review_unverified_geometry`) - ohne Token bricht die Erzeugung bei unbekannter
-    Werkzeuggeometrie wie bisher ab. Das Token wird nie am Modell gespeichert."""
+    Werkzeuggeometrie wie bisher ab. Das Token wird nie am Modell gespeichert.
+
+    20E: die Maschinengrenzen (`machine_limits`) gehen nur fuer diesen Lauf in die Einstellungen. Ist die Pruefung
+    unvollstaendig (Entwurf), erzeugt der Lauf nur mit `machine_ack` (Signatur des zuvor bestaetigten Berichts); der Bericht
+    des Laufs steht danach in `handler._last_machine_report`."""
     _prepare_gcode_generation(handler)
     settings = handler.model.program_settings
     if unverified_ack:
         settings[ACK_KEY] = unverified_ack
+    notes = getattr(handler, "_generation_notes", None)
+    if isinstance(notes, list):
+        # Hinweise zu nicht durchgefuehrten Pruefungen gelten nur fuer genau diesen Lauf
+        notes.clear()
+        settings[GENERATION_NOTES_KEY] = notes
+    machine_keys = _install_machine_limits(handler, settings, machine_ack)
+    sink = settings.get(MACHINE_REPORT_SINK_KEY)
     try:
         return handler.model.generate_gcode()
     finally:
         settings.pop(ACK_KEY, None)
+        settings.pop(GENERATION_NOTES_KEY, None)
+        if isinstance(sink, list):
+            handler._last_machine_report = sink[0] if sink else None
+        for key in machine_keys:
+            settings.pop(key, None)
 
 
-def review_unverified_geometry(handler):
-    """Sammellauf ohne Ausgabe: alle Befunde zur unbekannten Werkzeuggeometrie samt Freigabe-Token;
-    andere Ablehnungen werfen wie gewohnt."""
+def _install_machine_limits(handler, settings, machine_ack):
+    """Maschinengrenzen, Offsets und Berichtsablage fuer genau einen Lauf in die Programmeinstellungen legen. Gibt die
+    gesetzten Schluessel zurueck (der Aufrufer entfernt sie wieder). Ohne aktive Maschinenprofilverwaltung (kein Start des
+    Profilsystems, z. B. in Werkzeug-/Generatortests) bleibt alles wie vor 20E."""
+    from .machine_limits import DRAFT_ACK_KEY, REPORT_SINK_KEY, SETTINGS_KEY
+    from .machine_source import current_machine_limits, current_work_offsets
+    limits = current_machine_limits(handler)
+    if limits is None:
+        handler._last_machine_report = None
+        return ()
+    settings[SETTINGS_KEY] = limits
+    settings[REPORT_SINK_KEY] = []
+    if machine_ack is not None:
+        settings[DRAFT_ACK_KEY] = machine_ack
+    keys = [SETTINGS_KEY, REPORT_SINK_KEY, DRAFT_ACK_KEY]
+    for key, value in current_work_offsets(handler).items():
+        settings[key] = value
+        keys.append(key)
+    return tuple(keys)
+
+
+def review_machine_report(handler):
+    """Sammellauf fuer den Pruefbericht (ohne Ausgabe); `None`, wenn kein Maschinenprofilsystem aktiv ist. Nachgewiesene
+    Ueberschreitungen werfen wie bei der Erzeugung."""
+    from .machine_limits import REPORT_SINK_KEY, SETTINGS_KEY
     _prepare_gcode_generation(handler)
-    return review_unverified_tool_geometry(handler.model.operations, handler.model.program_settings)
+    settings = handler.model.program_settings
+    keys = _install_machine_limits(handler, settings, None)
+    if not keys:
+        return None
+    try:
+        return review_machine_limits(handler.model.operations, settings)
+    finally:
+        for key in keys:
+            settings.pop(key, None)
+
+
+def review_unverified_geometry(handler, changes=None):
+    """Sammellauf ohne Ausgabe: alle Werkzeugwarnungen samt Freigabe-Token; andere Ablehnungen werfen wie gewohnt.
+    `changes` {Listenindex: {Parameter: Wert}} (19J-2, Korrekturwert im Dialog): derselbe Sammellauf auf einer KOPIE
+    der Schritte mit diesen Werten - die vorhandene Geometrie-/Kollisionspruefung, keine eigene Logik; das Modell
+    bleibt unveraendert."""
+    _prepare_gcode_generation(handler)
+    operations = handler.model.operations
+    if changes:
+        operations = deepcopy(operations)
+        for index, values in changes.items():
+            operations[int(index)].params.update(values)
+    return review_unverified_tool_geometry(operations, handler.model.program_settings)
 
 
 def handle_add_operation(handler) -> None:
@@ -325,6 +388,8 @@ def handle_add_operation(handler) -> None:
                 pass
 
             handler._refresh_operation_list(select_index=-1)
+            from .ui_machine_check import check_step
+            check_step(handler, len(handler.model.operations) - 1)
             # Anwenderpruefung 2026-09-29: nach "Hinzufuegen" gehoert das
             # Formular KEINEM Step - es bleibt Entwurf (mit den eben
             # verwendeten Werten als Vorlage) fuer den naechsten neuen Step.
@@ -601,6 +666,11 @@ def handle_new_program(handler):
         handler._op_row_user_selected = False
         handler._active_form_operation_index = -1
         try:
+            from .ui_machine_profile import assign_active_machine_to_project
+            assign_active_machine_to_project(handler)      # neues Projekt: aktive Maschine (nur wenn ein Profil aktiv ist)
+        except Exception:
+            pass
+        try:
             handler._clear_dirty_state()
         except Exception:
             pass
@@ -645,7 +715,25 @@ def handle_generate_gcode(handler):
         handler._log(f"[LatheEasyStep][debug] generate gcode: {len(handler.model.operations)} operations -> {filepath}", level="debug")
         t0 = time.monotonic()
         handler._update_selected_operation(force=True)
-        handler._write_gcode_file(filepath)
+        accepted = []          # Zustand vor jeder Uebernahme eines Vorschlags in diesem Lauf
+        handler._generation_notes = []
+        try:
+            while True:
+                try:
+                    handler._write_gcode_file(filepath)
+                    break
+                except ValueError as exc:
+                    # Freistich passt nicht (harte Sperre): geprueften Vorschlag anbieten; bei Zustimmung neu
+                    # erzeugen und damit erneut pruefen. G76-Vorschlaege (Anlaufweg, Gewindelaenge) sind seit 19J
+                    # Werkzeugwarnungen und werden im Bestaetigungsdialog als editierbarer Wert angeboten (19J-2).
+                    if accepted or not _accept_relief_proposal(handler, exc, accepted):
+                        raise
+        except BaseException:
+            # Jede gescheiterte oder abgebrochene Erzeugung nach einer Uebernahme (Ablehnung, Schreibfehler,
+            # Abbruch der Werkzeugfreigabe, ...): Step und Aenderungszustand wie vor der Uebernahme (18H)
+            _restore_thread_lengths(handler, accepted)
+            raise
+        notes = list(getattr(handler, "_generation_notes", None) or [])
         handler._log(f"[LatheEasyStep][debug] generate gcode finished in {time.monotonic() - t0:.3f}s", level="debug")
         handler._current_gcode_path = handler._normalized_file_path(filepath)
         handler._remember_dialog_path(
@@ -654,15 +742,29 @@ def handle_generate_gcode(handler):
             "LatheEasyStep/GcodeLastDir",
             "LatheEasyStep/LastDialogDir",
         )
-        open_fn = getattr(Action, "CALLBACK_OPEN_PROGRAM", None)
-        if callable(open_fn):
+        report = getattr(handler, "_last_machine_report", None)
+        handoff_blocked = report is not None and not report.handoff_allowed      # 20E: Entwurf geht nie direkt an LinuxCNC
+        open_fn = None if handoff_blocked else getattr(Action, "CALLBACK_OPEN_PROGRAM", None)
+        if handoff_blocked:
+            handler._log(f"[LatheEasyStep] Entwurf gespeichert (Maschinenpruefung {report.status}): {filepath}, keine direkte Uebergabe", level="info")
+        elif callable(open_fn):
             open_fn(filepath)
         else:
             handler._log(f"[LatheEasyStep] Hinweis: Programm geschrieben nach {filepath}, automatisches Öffnen nicht verfügbar", level="info")
-        # Erfolg in der Statuszeile statt modalem Dialog (2026-09-29).
-        handler._set_status_notice(_tr(handler, "status.gcode.saved", name=os.path.basename(filepath)))
-    except GcodeGenerationCancelled:
-        handler._set_status_notice(_tr(handler, "status.gcode.cancelled_unverified_geometry"))
+        # Erfolg in der Statuszeile statt modalem Dialog (2026-09-29). Nicht durchgefuehrte Pruefungen sind kein
+        # Erfolg (18H): deutlich als Warnung anzeigen.
+        if handoff_blocked:
+            handler._set_status_notice(_tr(handler, "status.gcode.saved_draft", name=os.path.basename(filepath)))
+        elif notes:
+            handler._set_status_notice(_tr(handler, "status.gcode.saved_with_unchecked", name=os.path.basename(filepath),
+                                           count=len(notes)))
+            QtWidgets.QMessageBox.warning(handler.root_widget or None, _tr(handler, "dialog.app.title"),
+                                          _generation_notes_text(handler, notes))
+        else:
+            handler._set_status_notice(_tr(handler, "status.gcode.saved", name=os.path.basename(filepath)))
+    except GcodeGenerationCancelled as cancelled:
+        handler._set_status_notice(_tr(handler, "status.gcode.cancelled_machine_draft" if cancelled.machine
+                                       else "status.gcode.cancelled_unverified_geometry"))
     except Exception as exc:
         try:
             jump_to_error_location(handler, exc)
@@ -674,7 +776,162 @@ def handle_generate_gcode(handler):
             format_user_error(handler, exc, fallback_title=_tr(handler, "message.gcode.generate_failed")),
         )
     finally:
+        handler._generation_notes = None
         handler._runtime.generating_gcode = False
+
+
+def _generation_notes_text(handler, notes) -> str:
+    lines = [_tr(handler, "dialog.generation_notes.intro")]
+    for note in notes:
+        lines.append("- " + _tr(handler, str(note.get("key")), step=note.get("step"), tool=f"{int(note.get('tool') or 0):02d}"))
+    return "\n".join(lines)
+
+
+def _accept_relief_proposal(handler, exc: Exception, accepted: list) -> bool:
+    """Freistich passt nicht (Bauraumpruefung): der Generator hat einen vom Pruefmodul nachgewiesenen und am ganzen
+    Programm nachgepruefte Aenderung vorgeschlagen (`error.proposal`). Nur nach ausdruecklicher Zustimmung werden genau
+    diese Parameter in den Step uebernommen - Ruecknahme bei jedem Fehler wie beim Gewindeende. Eine Entscheidung
+    ueber Normmass/tatsaechliches Mass (`needs_decision`) wird eigens gekennzeichnet."""
+    cause = localized_cause(exc)
+    proposal = getattr(cause, "proposal", None) if cause is not None else None
+    if not isinstance(proposal, dict) or not proposal.get("changes"):
+        return False
+    if proposal.get("machine"):
+        return _accept_machine_proposal(handler, exc, proposal, accepted)
+    try:
+        index = int(proposal["step"]) - 1
+    except (KeyError, TypeError, ValueError):
+        return False
+    if not (0 <= index < len(handler.model.operations)) or handler.model.operations[index].op_type not in (
+            OpType.THREAD, OpType.RELIEF):
+        return False
+    text = (format_user_error(handler, exc, fallback_title=_tr(handler, "message.gcode.generate_failed")) + "\n\n"
+            + _tr(handler, "dialog.relief.accept_question", step=index + 1))
+    if proposal.get("needs_decision"):
+        text += "\n\n" + _tr(handler, "dialog.relief.accept_decision")
+    answer = QtWidgets.QMessageBox.question(
+        handler.root_widget or None, _tr(handler, "dialog.app.title"), text,
+        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+    if answer != QtWidgets.QMessageBox.Yes:
+        return False
+    op = handler.model.operations[index]
+    accepted.append((index, deepcopy(op.params), deepcopy(handler._dirty), getattr(handler, "_status_notice", "")))
+    for key, value in proposal["changes"].items():
+        _set_thread_param(handler, index, key, value)
+    return True
+
+
+def _plain_number(value: float) -> str:
+    """Anzeige ohne Verlust von Stellen (`%g` kuerzt auf sechs): genau der Wert, der gespeichert wird."""
+    return f"{float(value):.6f}".rstrip("0").rstrip(".")
+
+
+def _fit_machine_value(handler, index: int, key: str, value, detail):
+    """Vorschlagswert auf die Darstellbarkeit im Formularfeld und im NC-Programm bringen: die exakte Grenze wird in Richtung des
+    zulaessigen Werts gerundet (Obergrenze abwaerts, Untergrenze aufwaerts) und nie ueberschritten. None: kein zulaessiger Wert darstellbar
+    - dann wird kein scheinbar gueltiger Vorschlag angeboten."""
+    from .machine_limits import FEED_NC_DECIMALS, fit_to_grid
+    from .ui_geometry_ack import _field_decimals
+    bound = (detail or {}).get("bound")
+    if bound is None:
+        return value
+    decimals = _field_decimals(handler, index, key)
+    decimals = min(decimals, FEED_NC_DECIMALS if key == "feed" else 0)        # NC: F mit 3 Stellen, S/D ganzzahlig
+    maximum = None
+    try:
+        op_type = handler.model.operations[index].op_type
+        maximum = float(handler.param_widgets[op_type][key].maximum())
+    except Exception:
+        pass
+    return fit_to_grid(float(bound), decimals, (detail or {}).get("direction") or "down", maximum)
+
+
+def _accept_machine_proposal(handler, exc: Exception, proposal: dict, accepted: list) -> bool:
+    """20E: die Maschinengrenzen verlangen Aenderungen (Drehzahl, G96-Maximaldrehzahl, Vorschub ...). Gebuendelter Vorschlag fuer alle
+    betroffenen Schritte; nur nach ausdruecklicher Zustimmung uebernommen, bei jedem spaeteren Fehler wie die uebrigen Vorschlaege
+    zurueckgenommen. Nichts wird still geaendert; Werkzeugdaten bleiben unberuehrt."""
+    by_step = proposal.get("changes_by_step") or {}
+    operations = handler.model.operations
+    info = {(int(d["step"]), d["key"]): d for d in proposal.get("details") or []}
+    valid = {}
+    for step, values in by_step.items():
+        index = int(step) - 1
+        if 0 <= index < len(operations) and values:
+            fitted = {key: _fit_machine_value(handler, index, key, value, info.get((index + 1, key))) for key, value in values.items()}
+            fitted = {key: value for key, value in fitted.items() if value is not None}
+            if fitted:
+                valid[index] = fitted
+    if not valid:
+        return False
+    lines = []
+    for index, values in sorted(valid.items()):
+        for key, value in values.items():
+            detail = info.get((index + 1, key))
+            old = operations[index].params.get(key)
+            label = _tr(handler, f"dialog.machine_limits.field.{key}")
+            if label.startswith("dialog.machine_limits.field."):
+                label = key
+            unit = _tr(handler, f"dialog.machine_limits.unit.{key}")
+            unit = "" if unit.startswith("dialog.machine_limits.unit.") else unit
+            try:
+                old_text = _plain_number(float(old))
+            except (TypeError, ValueError):
+                old_text = "-"
+            if detail:
+                lines.append(_tr(handler, "dialog.machine_limits.change_detail", step=index + 1, field=label, old=old_text, new=_plain_number(value),
+                                 unit=unit, limit=f"{float(detail['limit']):g}" if isinstance(detail.get("limit"), (int, float)) else "-",
+                                 limit_unit=_tr(handler, "machine.unit.rpm") if detail.get("unit") == "1/min" else (detail.get("unit") or ""),
+                                 basis=_tr(handler, f"machine.basis.{detail.get('basis') or 'none'}")))
+            else:
+                lines.append(_tr(handler, "dialog.machine_limits.change_line", step=index + 1, field=label, value=_plain_number(value)))
+    text = (format_user_error(handler, exc, fallback_title=_tr(handler, "message.gcode.generate_failed")) + "\n\n"
+            + _tr(handler, "dialog.machine_limits.accept_question", count=len(valid), changes="\n".join(lines)))
+    answer = QtWidgets.QMessageBox.question(
+        handler.root_widget or None, _tr(handler, "dialog.app.title"), text,
+        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+    if answer != QtWidgets.QMessageBox.Yes:
+        return False
+    for index, values in sorted(valid.items()):
+        op = operations[index]
+        accepted.append((index, deepcopy(op.params), deepcopy(handler._dirty), getattr(handler, "_status_notice", "")))
+        for key, value in values.items():
+            _set_thread_param(handler, index, key, value)
+    return True
+
+
+def _set_thread_param(handler, index: int, key: str, value) -> None:
+    op = handler.model.operations[index]
+    op.params[key] = value
+    if getattr(handler, "_active_form_operation_index", -1) == index:
+        handler._load_params_to_form(op)
+    handler._mark_dirty(operation_index=index)
+    handler._refresh_operation_list(handler._selected_operation_index())
+
+
+def _restore_thread_lengths(handler, accepted) -> None:
+    """Uebernahme oder anschliessende Erzeugung gescheitert bzw. abgebrochen: Step-Parameter (auch eine vorher
+    fehlende Laenge), Aenderungszustand und Statusmeldung wieder wie vor der Uebernahme - zuerst die Daten, dann die
+    Anzeige. Jeder Anzeige-Schritt fuer sich: scheitert einer, laufen die uebrigen trotzdem, die Daten sind bereits
+    zurueckgesetzt (keine teilweise uebernommene Aenderung)."""
+    for index, params, dirty, notice in reversed(accepted):
+        op = handler.model.operations[index]
+        op.params.clear()
+        op.params.update(params)
+        handler._dirty = dirty
+        handler._status_notice = notice
+    for index, _params, _dirty, _notice in reversed(accepted):
+        steps = [lambda: handler._refresh_operation_list(handler._selected_operation_index()),
+                 handler._update_dirty_status]
+        if getattr(handler, "_active_form_operation_index", -1) == index:
+            steps.insert(0, lambda i=index: handler._load_params_to_form(handler.model.operations[i]))
+        for step in steps:
+            try:
+                step()
+            except Exception as exc:          # Anzeige nachrangig: Daten sind zurueckgesetzt
+                try:
+                    handler._log(f"[LatheEasyStep] Anzeige nach Ruecknahme nicht aktualisiert: {exc}", level="warning")
+                except Exception:
+                    pass
 
 
 def describe_operation(handler, op, number=None):
@@ -732,7 +989,7 @@ def describe_operation(handler, op, number=None):
         return wrap(_tr(handler, process_key, z=fnum(p.get("z", 0.0)), width=fnum(p.get("width", 0.0)), tool=p.get("tool", "T01")))
     if t == OpType.THREAD:
         relief = ""
-        if str(p.get("relief_mode", "off")).strip().lower() in ("suggest", "suggest_din_relief"):
+        if normalize_thread_relief_mode(p.get("relief_mode", "off")) != "off":
             relief = _tr(handler, "operation.thread.relief_suffix")
         thread_internal = is_internal_side(p.get("orientation", 0))
         thread_left_hand = is_left_hand(p.get("hand", 0))
@@ -769,6 +1026,14 @@ def describe_operation(handler, op, number=None):
     if t == OpType.KEYWAY:
         slot_count = int(float(p.get("slot_count", 1) or 1))
         return wrap(_tr(handler, "operation.keyway", slots=slot_count, start_z=fnum(p.get("start_z", 0.0)), tool=p.get("tool", "T01")))
+    if t == OpType.RELIEF:
+        mode = normalize_thread_relief_mode(p.get("relief_mode", "normal"))
+        return wrap(_tr(handler, "operation.relief",
+                        type=_tr(handler, "operation.thread.type.internal" if is_internal_side(p.get("orientation", 0))
+                                 else "operation.thread.type.external"),
+                        form=_tr(handler, "operation.relief.short" if mode == "short" else "operation.relief.normal"),
+                        diameter=fnum(p.get("major_diameter", 0.0), 3), pitch=fnum(p.get("pitch", 0.0), 3),
+                        z=fnum(p.get("face_z", 0.0))))
     return wrap(f"{t}: {p}")
 
 

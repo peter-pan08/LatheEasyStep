@@ -3,7 +3,6 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Tuple
 
-from .presets import DIN_RELIEF_TABLE, get_din_relief_preset
 
 # Max. Sehnenabweichung (Sagitta) beim Abtasten eines Bogens in Radiusmass -
 # deutlich unter der 0.001mm-Ausgaberundung, damit kein Rundungseffekt
@@ -93,15 +92,16 @@ def normalize_feature_type(value: object | None) -> str:
 
 
 def resolve_din_relief(feature: Dict[str, object]) -> Dict[str, object]:
+    """Normalisiert ein Konturmerkmal `din_relief` (Gewindegroesse, Seite, Lage). Die Freistichgeometrie kommt seit 19I-4
+    ausschliesslich aus `din76_feature` (`contour_logic.contour_relief_spec`); hier werden keine Presetmasse mehr
+    eingemischt."""
     feature = dict(feature or {})
     feature_type = normalize_feature_type(feature.get("feature_type") or feature.get("type"))
     if feature_type != "din_relief":
         return feature
     size = str(feature.get("thread_size") or feature.get("thread") or "").strip().upper()
     side = "internal" if bool(feature.get("internal")) or str(feature.get("side") or "").strip().lower() in ("innen", "internal", "inner") else "external"
-    defaults = get_din_relief_preset(size, internal=(side == "internal")) or {}
-    merged = dict(defaults)
-    merged.update(feature)
+    merged = dict(feature)
     merged["feature_type"] = "din_relief"
     merged["thread_size"] = size
     merged["internal"] = side == "internal"
@@ -124,6 +124,8 @@ def segment_feature(segment: Dict[str, object]) -> Dict[str, object]:
         raw["thread_size"] = segment.get("thread_size")
     if "feature_orientation" in segment and "orientation" not in raw:
         raw["orientation"] = segment.get("feature_orientation")
+    if "feature_relief_mode" in segment and "relief_mode" not in raw:
+        raw["relief_mode"] = segment.get("feature_relief_mode")
     if "feature_internal" in segment and "internal" not in raw:
         raw["internal"] = segment.get("feature_internal")
     if not raw:

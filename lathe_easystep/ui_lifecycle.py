@@ -165,14 +165,16 @@ def bootstrap_widget_refs(handler) -> None:
         "thread_major_diameter", "thread_pitch", "thread_length", "thread_start_z", "thread_passes",
         "thread_safe_z", "thread_depth", "thread_peak_offset", "thread_first_depth",
         "thread_retract_r", "thread_infeed_q", "thread_spring_passes", "thread_e",
-        "thread_relief_mode", "thread_relief_norm", "thread_optional_stop_before",
+        "thread_relief_mode", "thread_relief_surface", "thread_optional_stop_before",
         "thread_l", "btn_thread_preset", "tool_table_path", "lbl_tool_table_path",
         "groove_process_type", "label_groove_process_type", "label_dirty_status",
         "key_mode", "key_radial_side", "key_tool", "key_coolant", "key_slot_count",
         "key_slot_start_angle", "key_slot_angle_step", "key_start_diameter", "key_start_z",
         "key_nut_length", "key_nut_depth", "key_cutting_width", "key_top_clearance",
         "key_depth_per_pass", "key_plunge_feed", "key_use_c_axis", "key_use_c_axis_switch",
-        "key_c_axis_switch_p",
+        "key_c_axis_switch_p", "relief_orientation", "relief_mode", "relief_major_diameter", "relief_pitch",
+        "relief_bore_diameter", "relief_face_z", "relief_direction", "relief_info", "relief_hint",
+        "label_relief_bore_diameter",
     ):
         setattr(handler, attr_name, getattr(handler.w, attr_name, None))
 
@@ -386,6 +388,14 @@ def finalize_ui_ready(handler) -> None:
             handler.tab_params is not None,
         ])
         if critical_ok:
+            if not getattr(handler, "_machine_profile_started", False):
+                handler._machine_profile_started = True
+                try:
+                    from .ui_machine_profile import startup_machine_profile
+                    # nach Abschluss des Starts, nie mitten in der UI-Initialisierung; bei laufender Bearbeitung wird nur zurueckgestellt
+                    QtCore.QTimer.singleShot(0, lambda: startup_machine_profile(handler))
+                except Exception:
+                    pass
             handler._ui_finalized = True
             handler._startup_complete = True
             handler._startup_in_progress = False
@@ -441,7 +451,7 @@ def _dock_preview_above_scroll(handler) -> None:
         # Container leer im Scroll-Bereich zurueck - ohne Kollabieren
         # beansprucht er weiterhin Platz in dessen Layout und verschiebt
         # dadurch sichtbar die Groesse der angedockten Vorschau (real per
-        # Screenshot-Vergleich gefunden, siehe TODO.md LES-024).
+        # Screenshot-Vergleich gefunden).
         old_parent = preview.parentWidget()
 
         container = QtWidgets.QWidget(scroll.parentWidget())
@@ -534,6 +544,51 @@ def _dock_preview_above_scroll(handler) -> None:
 _dock_preview_below_scroll = _dock_preview_above_scroll
 
 
+_STEP_PANEL_MIN_WIDTH = 330
+_RIGHT_PANEL_MIN_WIDTH = 380
+
+
+def _grid_buttons_min_width(panel) -> int:
+    """Breite, die die (auch verschachtelten) Button-Grids des Panels brauchen, damit kein Button unter seine Textbreite faellt
+    (sizeHint je Spalte, groesster Bedarf aller Grids)."""
+    if panel is None:
+        return 0
+    grids = [layout for layout in panel.findChildren(QtWidgets.QLayout) if isinstance(layout, QtWidgets.QGridLayout)]
+    if isinstance(panel.layout(), QtWidgets.QGridLayout):
+        grids.append(panel.layout())
+    need = 0
+    for grid in grids:
+        columns: dict = {}
+        for index in range(grid.count()):
+            widget = grid.itemAt(index).widget()
+            if widget is None or not isinstance(widget, QtWidgets.QAbstractButton):
+                continue
+            _row, col, _rs, col_span = grid.getItemPosition(index)
+            if col_span == 1:
+                columns[col] = max(columns.get(col, 0), widget.sizeHint().width())
+        if columns:
+            margins = grid.contentsMargins()
+            spacing = grid.horizontalSpacing() if grid.horizontalSpacing() >= 0 else 6
+            need = max(need, sum(columns.values()) + spacing * (len(columns) - 1) + margins.left() + margins.right())
+    return need
+
+
+def fit_workspace_minimums(handler) -> None:
+    """20F-1: die festen Mindestbreiten 330/380 gelten fuer die deutschen Texte; in einer anderen Sprache (z. B. Spanisch: 'Guardar como
+    plantilla') waeren die Buttons sonst unter ihre Textbreite gequetscht. Mindestbreite = max(Grundwert, tatsaechlicher Bedarf)."""
+    root = getattr(handler, "root_widget", None) or handler._find_root_widget()
+    if root is None:
+        return
+    step_panel = root.findChild(QtWidgets.QWidget, "stepListPanel", QtCore.Qt.FindChildrenRecursively)
+    right_panel = root.findChild(QtWidgets.QWidget, "rightWorkspacePanel", QtCore.Qt.FindChildrenRecursively)
+    actions = root.findChild(QtWidgets.QWidget, "stepActionsPanel", QtCore.Qt.FindChildrenRecursively)
+    if step_panel is None or right_panel is None:
+        return
+    step_panel.setMinimumWidth(max(_STEP_PANEL_MIN_WIDTH, _grid_buttons_min_width(step_panel)))
+    right_panel.setMinimumWidth(max(_RIGHT_PANEL_MIN_WIDTH, _grid_buttons_min_width(actions)))
+    root.window().setMinimumWidth(step_panel.minimumWidth() + right_panel.minimumWidth() + 40)
+
+
 def _install_workspace_splitter(handler) -> None:
     """Replace the fixed Step/parameter columns with a horizontal splitter."""
     root = getattr(handler, "root_widget", None) or handler._find_root_widget()
@@ -589,7 +644,14 @@ def _install_workspace_splitter(handler) -> None:
     workspace_scroll.setWidgetResizable(True)
     workspace_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
     workspace_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
-    workspace_scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+    # 20F-1: ist die Host-Flaeche niedriger als Vorschau + Parameterbereich + Aktionen zusammen (eingebettet ca. 640 x 350), bekam der
+    # Parameterbereich bisher die Resthoehe nahe null - die Formulare der Reiter waren nicht erreichbar. Vertikal darf der Arbeitsbereich
+    # daher scrollen; ist genug Platz da, fuellt er die Flaeche wie zuvor (widgetResizable).
+    workspace_scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+    params_scroll = root.findChild(QtWidgets.QScrollArea, "scrollParams", QtCore.Qt.FindChildrenRecursively)
+    if params_scroll is not None:
+        # Mindesthoehe relativ zur Schrift (keine festen Pixel): rund 11 Formularzeilen samt Reiterleiste bleiben bedienbar.
+        params_scroll.setMinimumHeight(params_scroll.fontMetrics().lineSpacing() * 14)
     workspace_scroll.setWidget(splitter)
     outer.addWidget(workspace_scroll)
     splitter.setSizes([340, 700])
