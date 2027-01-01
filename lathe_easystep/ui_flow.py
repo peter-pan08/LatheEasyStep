@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 import time
 from copy import deepcopy
 
@@ -14,9 +13,10 @@ from .contour_logic import normalize_thread_relief_mode
 from .gcode_utils import is_internal_side, is_left_hand, localized_cause
 from .tool_geometry_gate import ACK_KEY
 from .model import Operation, OpType
+from .ui_visibility import HIDDEN_OP_TYPES
 from .comments import is_generated_comment, update_auto_comment
 from .ui_geometry_ack import GcodeGenerationCancelled
-from .ui_helpers import current_language, translate as _tr
+from .ui_helpers import current_language, status_notice, translate as _tr
 from .ui_messages import format_user_error, parse_error_location
 from .ui_step_list_view import StepListView
 from .ui_contour import contour_name_taken
@@ -135,8 +135,7 @@ def _prepare_gcode_generation(handler) -> None:
     header = handler._collect_program_header()
     handler.model.program_settings = header
     handler.model.program_settings["tools"] = handler._tool_table.tools
-    # Sprach-Verdrahtungsluecke (ID-only-Vollaudit 2026-09-21) behoben: die
-    # aktuelle UI-Sprache soll fuer G-Code-Kommentare gelten, ohne einen
+    # Die aktuelle UI-Sprache soll fuer G-Code-Kommentare gelten, ohne einen
     # zweiten Sprachzustand einzufuehren - deshalb hier frisch ueber den
     # bestehenden current_language()/_current_language_code()-Mechanismus
     # gelesen statt persistiert (siehe build_program_data(), das
@@ -145,7 +144,6 @@ def _prepare_gcode_generation(handler) -> None:
     # current_language() faengt fehlendes Handler-Setup (z. B. synthetische
     # Test-Handler ohne Widget-Baum) bereits ab und faellt auf "de" zurueck.
     handler.model.program_settings["lang"] = current_language(handler)
-    handler.model.spindle_speed_max = float(header.get("s1_max") or 0.0)
     unique_tools = set()
     for op in handler.model.operations:
         if op.op_type == OpType.PROGRAM_HEADER:
@@ -157,7 +155,7 @@ def _prepare_gcode_generation(handler) -> None:
             tool_val = 0
         if tool_val > 0:
             unique_tools.add(tool_val)
-    # LES-Audit 2026-09-23 (Werkzeugwechsel-/Programmende-Position): XT/ZT
+    # XT/ZT
     # wird nur noch dann zwingend verlangt, wenn tatsaechlich etwas davon
     # Gebrauch macht - der Modus "LinuxCNC/Maschine" verzichtet bewusst auf
     # die LES-eigene Wechselpunktfahrt, und die Endposition kann jetzt auch
@@ -195,7 +193,7 @@ def build_gcode_lines(handler, unverified_ack=None, machine_ack=None):
     (`review_unverified_geometry`) - ohne Token bricht die Erzeugung bei unbekannter
     Werkzeuggeometrie wie bisher ab. Das Token wird nie am Modell gespeichert.
 
-    20E: die Maschinengrenzen (`machine_limits`) gehen nur fuer diesen Lauf in die Einstellungen. Ist die Pruefung
+    Die Maschinengrenzen (`machine_limits`) gehen nur fuer diesen Lauf in die Einstellungen. Ist die Pruefung
     unvollstaendig (Entwurf), erzeugt der Lauf nur mit `machine_ack` (Signatur des zuvor bestaetigten Berichts); der Bericht
     des Laufs steht danach in `handler._last_machine_report`."""
     _prepare_gcode_generation(handler)
@@ -223,7 +221,7 @@ def build_gcode_lines(handler, unverified_ack=None, machine_ack=None):
 def _install_machine_limits(handler, settings, machine_ack):
     """Maschinengrenzen, Offsets und Berichtsablage fuer genau einen Lauf in die Programmeinstellungen legen. Gibt die
     gesetzten Schluessel zurueck (der Aufrufer entfernt sie wieder). Ohne aktive Maschinenprofilverwaltung (kein Start des
-    Profilsystems, z. B. in Werkzeug-/Generatortests) bleibt alles wie vor 20E."""
+    Profilsystems, z. B. in Werkzeug-/Generatortests) bleibt alles wie ohne Maschinenpruefung."""
     from .machine_limits import DRAFT_ACK_KEY, REPORT_SINK_KEY, SETTINGS_KEY
     from .machine_source import current_machine_limits, current_work_offsets
     limits = current_machine_limits(handler)
@@ -259,7 +257,7 @@ def review_machine_report(handler):
 
 def review_unverified_geometry(handler, changes=None):
     """Sammellauf ohne Ausgabe: alle Werkzeugwarnungen samt Freigabe-Token; andere Ablehnungen werfen wie gewohnt.
-    `changes` {Listenindex: {Parameter: Wert}} (19J-2, Korrekturwert im Dialog): derselbe Sammellauf auf einer KOPIE
+    `changes` {Listenindex: {Parameter: Wert}} (Korrekturwert im Dialog): derselbe Sammellauf auf einer KOPIE
     der Schritte mit diesen Werten - die vorhandene Geometrie-/Kollisionspruefung, keine eigene Logik; das Modell
     bleibt unveraendert."""
     _prepare_gcode_generation(handler)
@@ -294,16 +292,16 @@ def handle_add_operation(handler) -> None:
         except Exception:
             pass
         op_type = handler._current_op_type()
+        if op_type in HIDDEN_OP_TYPES:
+            return                          # Nicht angebotene Bearbeitungsart (Keilnut)
         if op_type == OpType.PROGRAM_HEADER:
             params = handler._collect_program_header()
             # nur einen Programmkopf zulassen -> ersetzen oder neu hinzufuegen
             for i, existing in enumerate(handler.model.operations):
                 if existing.op_type == OpType.PROGRAM_HEADER:
-                    # SICHERHEITSFUND 2026-09-20 (LES-052 Abschnitt 3, Fund
-                    # 3b): anders als beim Neu-Einfuegen unten (das
-                    # update_geometry() VOR dem Insert aufruft) fehlte hier
-                    # jede Validierung - existing.params wurde ungeprueft
-                    # uebernommen. Erst auf einem noch nicht uebernommenen
+                    # Anders als beim Neu-Einfuegen unten (das update_geometry() VOR
+                    # dem Insert aufruft) darf existing.params nicht ungeprueft
+                    # uebernommen werden. Erst auf einem noch nicht uebernommenen
                     # Kandidaten validieren, damit ein ungueltiger Wert den
                     # bestehenden Kopf unveraendert laesst (wirft weiter,
                     # gleiches Verhalten wie der Insert-Zweig).
@@ -330,7 +328,7 @@ def handle_add_operation(handler) -> None:
                 handler._reindex_dirty_operations_after_insert(0)
             except Exception:
                 pass
-            # SICHERHEITSFUND 2026-09-20 (LES-052 Abschnitt 3, Fund 3): das
+            # Das
             # ist der einzige Weg, wie ein neues Programm ueberhaupt seinen
             # ersten Programmkopf bekommt - bisher wurde hier nie dirty
             # markiert.
@@ -353,8 +351,8 @@ def handle_add_operation(handler) -> None:
                 params["contour_name"] = contour_name
                 params["source_path"] = contour_path
             if op_type == OpType.CONTOUR and contour_name_taken(handler, params.get("name")):
-                # Anwenderpruefung 2026-09-29: eine zweite Kontur gleichen
-                # Namens wurde angenommen; Abspanen konnte sie nie waehlen.
+                # Eine zweite Kontur gleichen Namens wird abgelehnt:
+                # Abspanen koennte sie nicht waehlen.
                 parent = handler.root_widget or handler._find_root_widget()
                 QtWidgets.QMessageBox.warning(
                     parent,
@@ -364,15 +362,14 @@ def handle_add_operation(handler) -> None:
                 return
             op = Operation(op_type, params)
             handler.model.update_geometry(op)
-            # Vorlagen-Block 2026-09-29: "Schritt hinzufuegen" uebernimmt den
+            # "Schritt hinzufuegen" uebernimmt den
             # Entwurf nur ins Programm - kein Dateidialog, keine .step.json
             # (die .lse enthaelt jeden Step vollstaendig; Vorlagen entstehen
-            # nur ueber "Als Vorlage speichern"). Vorher erzwang LES-047 hier
-            # fuer jeden Step eine eigene, gekoppelte Step-Datei.
+            # nur ueber "Als Vorlage speichern").
             handler.model.add_operation(op)
             # Kommentar leer -> Erstbefuellung; sieht er bereits wie eine
             # maschinell nummerierte Beschreibung aus -> Nummer auffrischen
-            # (gleiche Regel wie _insert_loaded_operation(), LES-023). Ein
+            # (gleiche Regel wie _insert_loaded_operation()). Ein
             # bewusst individueller Kommentar bleibt unangetastet.
             if _looks_like_generated_step_comment(op.params.get("comment")):
                 update_auto_comment(op, handler._describe_operation(op, len(handler.model.operations)))
@@ -390,7 +387,7 @@ def handle_add_operation(handler) -> None:
             handler._refresh_operation_list(select_index=-1)
             from .ui_machine_check import check_step
             check_step(handler, len(handler.model.operations) - 1)
-            # Anwenderpruefung 2026-09-29: nach "Hinzufuegen" gehoert das
+            # Nach "Hinzufuegen" gehoert das
             # Formular KEINEM Step - es bleibt Entwurf (mit den eben
             # verwendeten Werten als Vorlage) fuer den naechsten neuen Step.
             # Bearbeiten eines vorhandenen Steps nur nach Auswahl in der
@@ -406,7 +403,7 @@ def handle_add_operation(handler) -> None:
 
 
 def _swap_active_form_index(handler, a: int, b: int) -> None:
-    """Formular-Zuordnung mit dem verschobenen Step mitziehen (Fund 2026-09-28)."""
+    """Formular-Zuordnung mit dem verschobenen Step mitziehen."""
     active = getattr(handler, "_active_form_operation_index", -1)
     if active == a:
         handler._active_form_operation_index = b
@@ -504,6 +501,11 @@ def refresh_operation_list(handler, select_index: int) -> None:
         lst.clear()
         for i, op in enumerate(handler.model.operations):
             lst.addItem(handler._describe_operation(op, i + 1))
+        try:
+            from .ui_layout import sync_step_tooltips
+            sync_step_tooltips(lst)
+        except Exception:
+            pass
 
         if 0 <= select_index < lst.count():
             lst.setCurrentRow(select_index)
@@ -549,7 +551,7 @@ def refresh_operation_list(handler, select_index: int) -> None:
 
 
 def handle_param_change(handler, *_args) -> None:
-    """Live-Uebernahme einer Formularaenderung (Anwenderpruefung 2026-09-29).
+    """Live-Uebernahme einer Formularaenderung.
 
     Ziel ist ausschliesslich der gebundene Step (`_active_form_operation_
     index`, gesetzt nur durch Auswahl in der Step-Liste) und nur, wenn der
@@ -569,7 +571,7 @@ def handle_param_change(handler, *_args) -> None:
     try:
         handler._update_selected_operation(force=True)
     except Exception as exc:
-        # SICHERHEITSFUND 2026-09-20 (LES-052 Abschnitt 3): _sync_form_to_
+        # _sync_form_to_
         # operation() rollt op.params bei einer ungueltigen Eingabe bereits
         # zurueck; das Formular wird mit dem Modellzustand neu
         # synchronisiert, nichts wird dirty.
@@ -684,6 +686,8 @@ def handle_new_program(handler):
             pass
         handler._refresh_operation_list(select_index=-1)
         handler._refresh_preview()
+        # Die Meldung des vorherigen Projekts ("Programm geladen: ...") darf nicht stehen bleiben
+        handler._set_status_notice(status_notice(handler, "status.program.new"))
     finally:
         handler._runtime.creating_new_program = False
 
@@ -724,13 +728,13 @@ def handle_generate_gcode(handler):
                     break
                 except ValueError as exc:
                     # Freistich passt nicht (harte Sperre): geprueften Vorschlag anbieten; bei Zustimmung neu
-                    # erzeugen und damit erneut pruefen. G76-Vorschlaege (Anlaufweg, Gewindelaenge) sind seit 19J
-                    # Werkzeugwarnungen und werden im Bestaetigungsdialog als editierbarer Wert angeboten (19J-2).
+                    # erzeugen und damit erneut pruefen. G76-Vorschlaege (Anlaufweg, Gewindelaenge) sind
+                    # Werkzeugwarnungen und werden im Bestaetigungsdialog als editierbarer Wert angeboten.
                     if accepted or not _accept_relief_proposal(handler, exc, accepted):
                         raise
         except BaseException:
             # Jede gescheiterte oder abgebrochene Erzeugung nach einer Uebernahme (Ablehnung, Schreibfehler,
-            # Abbruch der Werkzeugfreigabe, ...): Step und Aenderungszustand wie vor der Uebernahme (18H)
+            # Abbruch der Werkzeugfreigabe, ...): Step und Aenderungszustand wie vor der Uebernahme
             _restore_thread_lengths(handler, accepted)
             raise
         notes = list(getattr(handler, "_generation_notes", None) or [])
@@ -743,7 +747,7 @@ def handle_generate_gcode(handler):
             "LatheEasyStep/LastDialogDir",
         )
         report = getattr(handler, "_last_machine_report", None)
-        handoff_blocked = report is not None and not report.handoff_allowed      # 20E: Entwurf geht nie direkt an LinuxCNC
+        handoff_blocked = report is not None and not report.handoff_allowed      # Entwurf geht nie direkt an LinuxCNC
         open_fn = None if handoff_blocked else getattr(Action, "CALLBACK_OPEN_PROGRAM", None)
         if handoff_blocked:
             handler._log(f"[LatheEasyStep] Entwurf gespeichert (Maschinenpruefung {report.status}): {filepath}, keine direkte Uebergabe", level="info")
@@ -751,19 +755,21 @@ def handle_generate_gcode(handler):
             open_fn(filepath)
         else:
             handler._log(f"[LatheEasyStep] Hinweis: Programm geschrieben nach {filepath}, automatisches Öffnen nicht verfügbar", level="info")
-        # Erfolg in der Statuszeile statt modalem Dialog (2026-09-29). Nicht durchgefuehrte Pruefungen sind kein
-        # Erfolg (18H): deutlich als Warnung anzeigen.
+        # Erfolg in der Statuszeile statt modalem Dialog. Nicht durchgefuehrte Pruefungen sind kein
+        # Erfolg: deutlich als Warnung anzeigen.
         if handoff_blocked:
-            handler._set_status_notice(_tr(handler, "status.gcode.saved_draft", name=os.path.basename(filepath)))
+            handler._set_status_notice(status_notice(handler, "status.gcode.saved_draft", name=os.path.basename(filepath)))
         elif notes:
-            handler._set_status_notice(_tr(handler, "status.gcode.saved_with_unchecked", name=os.path.basename(filepath),
-                                           count=len(notes)))
+            unchecked = [n for n in notes if not n.get("hint")]
+            status_key, count = ("status.gcode.saved_with_unchecked", len(unchecked)) if unchecked else \
+                ("status.gcode.saved_with_hints", len(notes))
+            handler._set_status_notice(status_notice(handler, status_key, name=os.path.basename(filepath), count=count))
             QtWidgets.QMessageBox.warning(handler.root_widget or None, _tr(handler, "dialog.app.title"),
                                           _generation_notes_text(handler, notes))
         else:
-            handler._set_status_notice(_tr(handler, "status.gcode.saved", name=os.path.basename(filepath)))
+            handler._set_status_notice(status_notice(handler, "status.gcode.saved", name=os.path.basename(filepath)))
     except GcodeGenerationCancelled as cancelled:
-        handler._set_status_notice(_tr(handler, "status.gcode.cancelled_machine_draft" if cancelled.machine
+        handler._set_status_notice(status_notice(handler, "status.gcode.cancelled_machine_draft" if cancelled.machine
                                        else "status.gcode.cancelled_unverified_geometry"))
     except Exception as exc:
         try:
@@ -781,9 +787,21 @@ def handle_generate_gcode(handler):
 
 
 def _generation_notes_text(handler, notes) -> str:
-    lines = [_tr(handler, "dialog.generation_notes.intro")]
-    for note in notes:
-        lines.append("- " + _tr(handler, str(note.get("key")), step=note.get("step"), tool=f"{int(note.get('tool') or 0):02d}"))
+    unchecked = [n for n in notes if not n.get("hint")]
+    hints = [n for n in notes if n.get("hint")]
+    lines: list = []
+    if unchecked:
+        lines.append(_tr(handler, "dialog.generation_notes.intro"))
+        for note in unchecked:
+            lines.append("- " + _tr(handler, str(note.get("key")), step=note.get("step"), tool=f"{int(note.get('tool') or 0):02d}"))
+    if hints:
+        if lines:
+            lines.append("")
+        lines.append(_tr(handler, "dialog.generation_notes.intro_hints"))
+        for note in hints:
+            params = dict(note.get("params") or {})
+            params.update(step=note.get("step"), tool=f"{int(note.get('tool') or 0):02d}")
+            lines.append("- " + _tr(handler, str(note.get("key")), **params))
     return "\n".join(lines)
 
 
@@ -847,7 +865,7 @@ def _fit_machine_value(handler, index: int, key: str, value, detail):
 
 
 def _accept_machine_proposal(handler, exc: Exception, proposal: dict, accepted: list) -> bool:
-    """20E: die Maschinengrenzen verlangen Aenderungen (Drehzahl, G96-Maximaldrehzahl, Vorschub ...). Gebuendelter Vorschlag fuer alle
+    """Die Maschinengrenzen verlangen Aenderungen (Drehzahl, G96-Maximaldrehzahl, Vorschub ...). Gebuendelter Vorschlag fuer alle
     betroffenen Schritte; nur nach ausdruecklicher Zustimmung uebernommen, bei jedem spaeteren Fehler wie die uebrigen Vorschlaege
     zurueckgenommen. Nichts wird still geaendert; Werkzeugdaten bleiben unberuehrt."""
     by_step = proposal.get("changes_by_step") or {}
@@ -932,6 +950,18 @@ def _restore_thread_lengths(handler, accepted) -> None:
                     handler._log(f"[LatheEasyStep] Anzeige nach Ruecknahme nicht aktualisiert: {exc}", level="warning")
                 except Exception:
                     pass
+
+
+def retranslate_step_list(handler) -> None:
+    """Step-Liste und automatisch erzeugte Step-Kommentare in der neuen Sprache. Anwenderkommentare und alle
+    Parameter bleiben unveraendert (`update_auto_comment` fasst nur erzeugte Kommentare an); die Auswahl bleibt erhalten."""
+    operations = list(getattr(getattr(handler, "model", None), "operations", None) or [])
+    list_ops = getattr(handler, "list_ops", None)
+    if not operations or list_ops is None:
+        return
+    for index, op in enumerate(operations):
+        update_auto_comment(op, handler._describe_operation(op, index + 1))
+    handler._refresh_operation_list(select_index=list_ops.currentRow())
 
 
 def describe_operation(handler, op, number=None):

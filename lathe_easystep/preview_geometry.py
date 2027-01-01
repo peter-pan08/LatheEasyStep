@@ -255,24 +255,35 @@ LEGEND_ENTRIES: Tuple[Dict[str, object], ...] = (
     {"label_key": "runtime.preview.legend.aux_geometry", "color": (145, 145, 145), "width": 1, "style": "dashdot"},
     {"label_key": "runtime.preview.legend.active", "color": (255, 0, 0), "width": 2, "style": "solid"},
     {"label_key": "runtime.preview.legend.stock", "color": (180, 180, 180), "width": 1, "style": "solid"},
+    {"label_key": "runtime.preview.legend.stock_full", "color": (255, 170, 70), "width": 1, "style": "dashdot", "non_round_only": True},
+    {"label_key": "runtime.preview.legend.stock_partial", "color": (200, 140, 60), "width": 1, "style": "dash", "non_round_only": True},
     {"label_key": "runtime.preview.legend.retract", "color": (0, 255, 255), "width": 1, "style": "dash"},
     {"label_key": "runtime.preview.legend.roughing_contour", "color": (240, 180, 0), "width": 2, "style": "dash"},
     {"label_key": "runtime.preview.legend.relief", "color": (0, 190, 255), "width": 2, "style": "solid"},
     {"label_key": "runtime.preview.legend.machining_line", "color": (255, 0, 0), "width": 1, "style": "dash"},
     {"label_key": "runtime.preview.legend.chuck_nogo", "color": (200, 60, 220), "width": 1, "style": "dashdot"},
 )
-"""LES-051: reiner Datenvertrag fuer die Vorschau-Legende - `.lng`-Schluessel,
+"""Reiner Datenvertrag fuer die Vorschau-Legende - `.lng`-Schluessel,
 RGB-Farbe, Linienbreite und ein Qt-freier Stilname (`solid`/`dash`/
-`dashdot`). Vorher wurden diese Werte direkt als `QPen`/`QColor`-Objekte in
-`preview_widget.py`s `paintEvent()` konstruiert; jetzt liest der Qt-Adapter
-nur noch aus dieser Liste. `label_key` statt `label`, damit dieses Modul
+`dashdot`). Die Werte stehen hier statt als `QPen`/`QColor`-Objekte in
+`preview_widget.py`s `paintEvent()`; der Qt-Adapter liest nur aus dieser Liste. `label_key` statt `label`, damit dieses Modul
 Qt-frei bleibt (`translations.py` importiert transitiv `qtpy` ueber
 `ui_static.py` und wuerde diese Garantie brechen) - `preview_widget.py` loest
 den Schluessel beim Zeichnen auf."""
 
 
+def legend_entries_for(program) -> Tuple[Dict[str, object], ...]:
+    """Legendeneintraege; die Eintraege fuer Vollmaterial/Teilmaterial nur bei nicht rotationssymmetrischem Rohteil."""
+    from .stock_geometry import from_normalized
+    stock = from_normalized(program or {})
+    non_round = stock is not None and not stock.is_round
+    return tuple(entry for entry in LEGEND_ENTRIES if non_round or not entry.get("non_round_only"))
+
+
 PREVIEW_DRAW_STYLES: Dict[str, Dict[str, object]] = {
     "stock": {"color": (128, 128, 128), "width": 1, "style": "dash"},
+    "stock_full": {"color": (255, 170, 70), "width": 1, "style": "dashdot"},
+    "stock_partial": {"color": (200, 140, 60), "width": 1, "style": "dash"},
     "retract": {"color": (0, 180, 180), "width": 1, "style": "dash"},
     "worklimit": {"color": (220, 0, 0), "width": 2, "style": "dash"},
     "chuck_nogo": {"color": (200, 60, 220), "width": 1, "style": "dashdot"},
@@ -284,42 +295,37 @@ PREVIEW_DRAW_STYLES: Dict[str, Dict[str, object]] = {
     "auxiliary": {"color": (145, 145, 145), "width": 1, "style": "dashdot"},
     "tool_path": {"color": (0, 255, 0), "width": 2, "style": "solid"},
 }
-"""LES-051: reiner Datenvertrag fuer den Haupt-Vorschau-Canvas (Seiten-
+"""Reiner Datenvertrag fuer den Haupt-Vorschau-Canvas (Seiten-
 ansicht) - pro `build_preview_draw_plan()`-`style_key` RGB-Farbe,
-Linienbreite und Qt-freier Stilname. Vorher direkt als `QColor`/
-`QtCore.Qt.<Style>`-Werte in `preview_widget.py`s `paintEvent()`
-hartkodiert (zwei davon sogar als Qt-Farbnamen "gray"/"red"/"lime" statt
-RGB-Tripel - hier fuer Konsistenz mit LEGEND_ENTRIES/STATUS_BOX_STYLE auf
-die exakt gleichwertigen RGB-Werte umgestellt: gray=(128,128,128),
-red=(255,0,0), lime=(0,255,0))."""
+Linienbreite und Qt-freier Stilname. Farben sind als RGB-Tripel angegeben
+(konsistent mit LEGEND_ENTRIES/STATUS_BOX_STYLE): gray=(128,128,128),
+red=(255,0,0), lime=(0,255,0)."""
 
 
 FRONT_VIEW_RING_STYLES: Dict[str, Dict[str, object]] = {
     "stock_od": {"color": (150, 150, 150), "width": 1, "style": "dash"},
     "stock_id": {"color": (110, 110, 110), "width": 1, "style": "dash"},
+    "stock_full": {"color": (255, 170, 70), "width": 1, "style": "dashdot"},
+    "stock_section": {"color": (230, 230, 230), "width": 2, "style": "solid"},
     "outer_ring": {"color": (255, 80, 80), "width": 2, "style": "solid"},
     "inner_ring": {"color": (255, 170, 70), "width": 2, "style": "solid"},
     "active_ring": {"color": (255, 220, 120), "width": 1, "style": "solid"},
 }
-"""LES-044/LES-051: reiner Datenvertrag fuer die gezeichneten Ringe der
+"""Reiner Datenvertrag fuer die gezeichneten Ringe der
 Vorderansicht - deckt genau die `style_key`-Werte ab, die
 `build_front_view_draw_plan()` (`preview_scene.py`) fuer nicht gefuellte
 Kreise erzeugt (Rohteil-Aussen-/Innendurchmesser, sichtbare Aussen-/Innen-
-Durchmesserringe, aktiver Ring). Vorher direkt als `QColor`/
-`QtCore.Qt.<Style>`-Werte im lokalen `ring_styles`-Dict in
-`_paint_front_view()` (`preview_widget.py`) hartkodiert."""
+Durchmesserringe, aktiver Ring)."""
 
 
 FRONT_VIEW_FILL_COLORS: Dict[str, Tuple[int, int, int, int]] = {
     "end_contour_fill": (255, 80, 80, 70),
     "end_contour_hole": (0, 0, 0, 255),
 }
-"""LES-044/LES-051: reiner Datenvertrag fuer die gefuellte Endkontur der
+"""Reiner Datenvertrag fuer die gefuellte Endkontur der
 Vorderansicht - deckt die restlichen zwei `style_key`-Werte ab, die
 `build_front_view_draw_plan()` erzeugen kann (`filled=True`). RGBA statt
-RGB, da die Endkontur-Fuellung eine Transparenz nutzt. Vorher direkt als
-`QColor(255, 80, 80, 70)`/`QtCore.Qt.black` in `_paint_front_view()`
-hartkodiert."""
+RGB, da die Endkontur-Fuellung eine Transparenz nutzt."""
 
 
 PREVIEW_CHROME_STYLES: Dict[str, Dict[str, object]] = {
@@ -341,7 +347,7 @@ PREVIEW_CHROME_STYLES: Dict[str, Dict[str, object]] = {
     "slice_view_circle": {"color": (255, 255, 255), "width": 2, "style": "solid"},
     "slice_view_text": {"color": (255, 255, 255), "width": 1, "style": "solid"},
 }
-"""LES-044: reiner Datenvertrag fuer die restlichen "Chrome"-Stifte in
+"""Reiner Datenvertrag fuer die restlichen "Chrome"-Stifte in
 `preview_widget.py` (Achsen, Gitterticks/-beschriftung, Schnittlinie/-label
 der Seitenansicht, Legenden-Rahmen/-Text, Vorderansichts-Achsen/-Infotext,
 Keilnut-Overlay-Umriss, Kreis/Text der Schnittansicht) - Struktur-/Chrome-
@@ -357,10 +363,9 @@ PREVIEW_CHROME_FILLS: Dict[str, Tuple[int, int, int, int]] = {
     "legend_background": (0, 0, 0, 160),
     "front_keyway_fill": (255, 80, 80, 80),
 }
-"""LES-044: reiner Datenvertrag fuer die restlichen "Chrome"-Fuellfarben
+"""Reiner Datenvertrag fuer die restlichen "Chrome"-Fuellfarben
 (RGBA) in `preview_widget.py` - Futter-Sperrzonen-Fuellung in der
-Seitenansicht, Legenden-Hintergrund, Keilnut-Overlay-Fuellung. Vorher
-direkt als `QColor(r, g, b, a)` im Qt-Paint-Code hartkodiert."""
+Seitenansicht, Legenden-Hintergrund, Keilnut-Overlay-Fuellung."""
 
 
 def legend_layout(
@@ -406,7 +411,7 @@ STATUS_BOX_STYLE: Dict[str, object] = {
     "fill_color": (255, 240, 210, 220),
     "text_color": (90, 40, 0),
 }
-"""LES-051: reiner Datenvertrag fuer die Status-/Warnungsbox (Randfarbe,
+"""Reiner Datenvertrag fuer die Status-/Warnungsbox (Randfarbe,
 Fuellfarbe inkl. Alpha, Textfarbe, Kopfzeile) - analog zu LEGEND_ENTRIES.
 `paintEvent()` konstruiert daraus nur noch `QPen`/`QColor`/`QBrush`.
 `header_key` statt `header` - `preview_widget.py` loest den `.lng`-Schluessel
@@ -490,14 +495,12 @@ def tick_label_text(value: float, step: float) -> str:
     return f"{0.0:.{decimals}f}" if float(text) == 0.0 else text
 
 
-# --- Raster / Fang / Mausposition (Kontur-Bearbeitung, 2026-10-04) ----------
+# --- Raster / Fang / Mausposition (Kontur-Bearbeitung) ----------
 # Grundprinzip: die dargestellte Werkstueckgeometrie ist die Quelle der
 # Wahrheit. Geometrie, Raster, Skala, Mausposition, Punktauswahl und Fang
 # verwenden ausschliesslich side_view_to_screen()/side_screen_to_view() mit dem
 # navigierten Viewport - keine eigene Bildschirmrechnung. X gegenueber dem
 # Benutzer immer als Durchmesser (x_is_diameter), intern Radius.
-
-GRID_STEPS_MM = (0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0)
 
 
 def _step_decimals(step: float) -> int:
@@ -935,8 +938,7 @@ def build_groove_path(params: Dict[str, float]) -> List[Point]:
     return [(diameter, z_left), (x_bottom, z_left), (x_bottom, z_right), (diameter, z_right)]
 
 
-# Bohrerspitze (LES-Definition, Vorschau, Bohrpfad und Materialstand
-# 2026-10-05): die eingegebene Bohrtiefe ist die Position der Spitze; der volle
+# Bohrerspitze (gemeinsame Definition fuer Vorschau, Bohrpfad und Materialstand): die eingegebene Bohrtiefe ist die Position der Spitze; der volle
 # Durchmesser reicht bis Tiefe + Spitzenlaenge (Spitzenwinkel 118 Grad - die
 # Werkzeugtabelle kennt keinen Spitzenwinkel).
 DRILL_POINT_HALF_ANGLE_DEG = 59.0
@@ -1259,6 +1261,33 @@ def build_stock_outline(program: Dict[str, Any]) -> List[Dict[str, Any]]:
     return primitives
 
 
+def build_stock_section_paths(program: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
+    """Zusatzpfade fuer nicht rotationssymmetrisches Rohteil (je Rolle ein eigener Pfad, damit jede ihren Stil bekommt):
+    Vollmaterialgrenze (Strichpunkt) und Schraffur des nur teilweise belegten Bereichs zwischen Vollmaterial- und Rotationsdurchmesser.
+    `xa` ist dabei bereits die Rotationshuelle. Rund/Rohr: leer."""
+    from .stock_geometry import from_normalized
+    stock = from_normalized(program)
+    if stock is None or stock.is_round:
+        return []
+    try:
+        xa = float(program.get("xa", 0.0) or 0.0)
+        za, zi = float(program.get("za", 0.0) or 0.0), float(program.get("zi", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return []
+    z_front, z_back = max(za, zi), min(za, zi)
+    if xa <= stock.d_full or z_front <= z_back:
+        return []
+    full = [{"role": "stock_full", "type": "line", "p1": (stock.d_full, z_front), "p2": (stock.d_full, z_back)}]
+    hatch: List[Dict[str, Any]] = []
+    step = max(2.0, (z_front - z_back) / 40.0)
+    z = z_back + step / 2.0
+    while z < z_front - 1e-9:
+        hatch.append({"role": "stock_partial", "type": "line", "p1": (stock.d_full, z),
+                      "p2": (xa, min(z + (xa - stock.d_full) / 2.0, z_front))})
+        z += step
+    return [full, hatch]
+
+
 def build_retract_primitives(program: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Return retract plane lines (XRA/XRI/ZRA/ZRI) as preview primitives.
 
@@ -1316,11 +1345,11 @@ def build_retract_primitives(program: Dict[str, Any]) -> List[Dict[str, Any]]:
             _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "_is_true", exc)
             return False
 
-    # Dieselbe Aufloesung wie der Generator (gcode_utils.resolve_retract_plane,
-    # 2026-10-05): absolut der Wert, inkrementell XA/XI/ZA + Wert - auch ZRI
-    # bezieht sich auf ZA (bisher hier ZI - ZRI). Fehlende Bezuege wie bisher 0.
-    # Auch der Wert 0 ist eine Ebene (inkrementell: der Bezug selbst) - bisher
-    # nicht gezeichnet, obwohl der Generator sie benutzt.
+    # Dieselbe Aufloesung wie der Generator (gcode_utils.resolve_retract_plane):
+    # absolut der Wert, inkrementell XA/XI/ZA + Wert - auch ZRI bezieht sich
+    # auf ZA (nicht ZI - ZRI). Fehlende Bezuege zaehlen als 0. Auch der Wert 0
+    # ist eine Ebene (inkrementell: der Bezug selbst) und wird gezeichnet, weil
+    # der Generator sie benutzt.
     resolved = dict(program)
     resolved.update(xa=xa, xi=xi, za=za, zi=zi)
     for key, draw in (("xra", vline), ("xri", vline), ("zra", hline), ("zri", hline)):
@@ -1341,7 +1370,7 @@ def build_retract_primitives(program: Dict[str, Any]) -> List[Dict[str, Any]]:
 def build_worklimit_primitives(program: Dict[str, Any], stock_prims: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Bearbeitungsmaß / Werkstück-Überstand (Chuck-Kollisionsgrenze) als Linie.
 
-    program['zb'] = Z-Position, an der die Spannbacken beginnen (F7, ZB 0 = nicht gesetzt).
+    program['zb'] = Z-Position, an der die Spannbacken beginnen (ZB 0 = nicht gesetzt).
 
     Die Linienlänge wird **aus der Rohteilkontur** abgeleitet, damit sie nicht mit
     Fantasie-Werten (±1000) gezeichnet wird.
@@ -1427,7 +1456,7 @@ def build_chuck_nogo_primitives(program: Dict[str, Any]) -> List[Dict[str, Any]]
     zb = _sf(program.get("zb"), None)
 
     if zb is not None and abs(float(zb)) > 1e-9:
-        # F7 (Praxis-Audit 2026-10-02): ZB ist der Beginn der Spannbacken. Die
+        # ZB ist der Beginn der Spannbacken. Die
         # Zone beginnt den Backen-Sicherheitsrand VOR ZB (dieselbe Grenze, die
         # der Generator fuer Aussenwerkzeuge prueft; eine weiter vorn
         # eingetragene Sperrgrenze gilt ebenfalls) und reicht ins Futter.
@@ -1457,7 +1486,7 @@ def build_chuck_nogo_primitives(program: Dict[str, Any]) -> List[Dict[str, Any]]
     ]
 
 
-# LES-024/LES-034: reine Geometrieberechnung fuer die Schnittansicht, aus
+# Reine Geometrieberechnung fuer die Schnittansicht, aus
 # preview_widget.py (LathePreviewWidget) extrahiert - keine QPainter-Aufrufe,
 # keine Widget-Seiteneffekte. Die Widget-Methoden bleiben als duenne
 # Delegierungen bestehen, damit Seiten- und Schnittansicht weiterhin

@@ -1,4 +1,4 @@
-"""Maschinengrenzen am erzeugten NC-Text (20E/20F, MP-5). Qt-frei; Bewertung der Grenzen bleibt in `machine_limits`.
+"""Maschinengrenzen am erzeugten NC-Text. Qt-frei; Bewertung der Grenzen bleibt in `machine_limits`.
 
 Gelesen wird der Text, den LES erzeugt hat - keine zweite Nachbildung der Generatoren und kein vollstaendiger Interpreter. Erfasst:
 Geraden, Boegen (G2/G3 mit I/K, Extrempunkte nur im durchfahrenen Teil), die von LES erzeugten Zyklen (G70/G71/G72 ueber die

@@ -8,7 +8,8 @@ from copy import deepcopy
 from .numeric import validate_finite_data
 from typing import Dict, List, Optional, Tuple
 
-from .checks import format_warning, validate_program_setup, validate_tool_table_completeness
+from .checks import (format_warning, thread_tool_data_state, validate_program_setup,
+                     validate_tool_table_completeness)
 from .comments import unnumbered_comment
 from .contour_logic import (
     RELIEF_UNDECIDED,
@@ -55,10 +56,13 @@ from .gcode_thread import generate_thread_gcode
 from .nc_arc import first_invalid_arc
 from .tool_geometry_gate import (
     ACK_COLLECT, ACK_KEY, GATE_KEY, MODE_ACK, GeometryFinding, GeometryGate, GeometryReview,
-    REASON_CONFLICT, UnverifiedToolGeometryError, digest as geometry_digest, gate_unverified, make_gate,
+    REASON_CONFLICT, UnverifiedToolGeometryError, digest as geometry_digest, gate_for, gate_unverified, make_gate,
 )
+from . import stock_state
+from .stock_geometry import is_finishing_mode as stock_is_finishing, normalize_settings as normalize_stock_settings, partial_round_contour_hit
 from .gcode_utils import (
     REQUIRED_KEYS,
+    work_coordinate_system,
     LocalizedValueError,
     localized_cause,
     clean_path,
@@ -68,7 +72,6 @@ from .gcode_utils import (
     get_tool_number,
     is_internal_side,
     is_left_hand,
-    thread_taper,
     primitives_to_points,
     require,
     require_positive,
@@ -76,10 +79,16 @@ from .gcode_utils import (
     sanitize_comment_text,
 )
 from .machine_limits import (
-    DRAFT_ACK_KEY as MACHINE_DRAFT_ACK_KEY, REPORT_SINK_KEY as MACHINE_REPORT_SINK_KEY, SETTINGS_KEY as MACHINE_LIMITS_KEY,
-    SEV_VIOLATION as MACHINE_VIOLATION, MachineDraftRequired, build_report as build_machine_report,
-    check_operations as check_machine_operations, correction_direction, header_lines as machine_header_lines, offsets_from_settings as machine_offsets,
-    scan_positions as scan_machine_positions,
+    DRAFT_ACK_KEY as MACHINE_DRAFT_ACK_KEY,
+    REPORT_SINK_KEY as MACHINE_REPORT_SINK_KEY,
+    SETTINGS_KEY as MACHINE_LIMITS_KEY,
+    SEV_VIOLATION as MACHINE_VIOLATION,
+    MachineDraftRequired,
+    build_report as build_machine_report,
+    check_operations as check_machine_operations,
+    correction_direction,
+    header_lines as machine_header_lines,
+    offsets_from_settings as machine_offsets,
 )
 from .machine_scan import scan as scan_machine
 from .jaw_limit import jaw_limit, nose_center_offset, operation_is_external, tool_nose, tool_reach_min_z
@@ -120,7 +129,7 @@ def gcode_for_turn(op: Operation, settings: Dict[str, object] | None = None) -> 
     require_tool(p, "TURN")
     path = op.path or []
     if not path:
-        return []
+        raise LocalizedValueError("message.operation.geometry_missing", operation="TURN")
     validate_finite_data(p, "TURN")
     validate_finite_data(path, "TURN path")
     feed = float(p.get("feed", 0.2))
@@ -129,7 +138,7 @@ def gcode_for_turn(op: Operation, settings: Dict[str, object] | None = None) -> 
         raise ValueError("TURN: Vorschub muss auch nach Ausgaberundung groesser als null sein.")
     lines: List[str] = []
     append_tool_and_spindle(lines, get_tool_number(p), p.get("spindle"), settings)
-    # Sicherheitsfund: direktes "M8" ohne zugehoeriges "M9" - Kuehlmittel
+    # Direktes "M8" ohne zugehoeriges "M9" - Kuehlmittel
     # blieb nach dieser (heute nur noch ueber alte gespeicherte Programme
     # erreichbaren) Operation dauerhaft an. `emit_coolant()` gibt immer explizit den aktuellen Sollzustand aus
     # (M7/M8/M9), wie alle anderen Operationstypen es bereits tun.
@@ -144,7 +153,7 @@ def gcode_for_bore(op: Operation, settings: Dict[str, object] | None = None) -> 
     require_tool(p, "BORE")
     path = op.path or []
     if not path:
-        return []
+        raise LocalizedValueError("message.operation.geometry_missing", operation="BORE")
     validate_finite_data(p, "BORE")
     validate_finite_data(path, "BORE path")
     feed = float(p.get("feed", 0.15))
@@ -153,7 +162,7 @@ def gcode_for_bore(op: Operation, settings: Dict[str, object] | None = None) -> 
         raise ValueError("BORE: Vorschub muss auch nach Ausgaberundung groesser als null sein.")
     lines: List[str] = []
     append_tool_and_spindle(lines, get_tool_number(p), p.get("spindle"), settings)
-    # SICHERHEITSFUND 2026-09-13 (LES-042): siehe gcode_for_turn oben.
+    # Siehe gcode_for_turn oben.
     emit_coolant(lines, p.get("coolant_mode", p.get("coolant", False)))
     lines.extend(gcode_from_path(path, feed, safe_z))
     return lines
@@ -213,7 +222,7 @@ def gcode_for_thread(op: Operation, settings: Dict[str, object] | None = None) -
 
 
 def gcode_for_relief(op: Operation, settings: Dict[str, object] | None = None) -> List[str]:
-    """Reiter "Freistich" (19I-4): der Freistich ist ein Konturmerkmal und wird von den zugeordneten Abspan-Steps mit
+    """Reiter "Freistich": der Freistich ist ein Konturmerkmal und wird von den zugeordneten Abspan-Steps mit
     deren Strategie gedreht (Modus "Separat"/"Voll in Kontur"); der Step selbst fuehrt keine Bewegung aus und traegt nur
     die Angabe der DIN-Kontur in den G-Code."""
     spec = op.params.get("_derived_relief")
@@ -279,7 +288,7 @@ def _thread_start_is_free(thread_op: Operation, operations: List[Operation], set
 
 def _thread_z_is_free(thread_op: Operation, start_z: float, operations: List[Operation], settings: Dict[str, object],
                       contours: List[Tuple[bool, Dict[str, List]]]) -> bool:
-    """LES-056 (2026-09-29, rs274-Nachweis): G76 stellt am Gewindestart bei
+    """G76 stellt am Gewindestart bei
     jedem Zug im Eilgang radial bis zur Schnitttiefe zu. Der Start muss daher
     im Freien liegen: vor der (geplanten) Stirnseite, in einem Freistich,
     in einem Einstich bis mindestens Gewindetiefe oder vor einem kleineren
@@ -295,7 +304,7 @@ def _thread_z_is_free(thread_op: Operation, start_z: float, operations: List[Ope
     internal = is_internal_side(p.get("orientation", 0))
     r_core = r_major - depth
     if internal:
-        # F4: Innengewinde-Kern D1 aus der zentralen Gewindegeometrie (wie
+        # Innengewinde-Kern D1 aus der zentralen Gewindegeometrie (wie
         # Freistich-Zuordnung und Bohrungswarnung), nicht aus der Schnitttiefe.
         core = thread_core_diameter({"diameter": 2.0 * r_major}, thread_op)
         if core is not None:
@@ -306,12 +315,12 @@ def _thread_z_is_free(thread_op: Operation, start_z: float, operations: List[Ope
             fronts.append(float(op.params["end_z"]))
     if not fronts or start_z >= min(fronts) - tol:
         return True
-    # F4/F5 (Praxis-Audit 2026-10-02): bei Innengewinde liegt die Kontur auf
+    # Bei Innengewinde liegt die Kontur auf
     # dem Kerndurchmesser; der Start kann in der bereits offenen Bohrung (xi)
     # liegen, die kleiner als der Kerndurchmesser ist. Der bekannte
     # Materialstand (xi, Bohrung, vorherige Steps) ist massgeblich.
     if internal:
-        # F4/F5 (Praxis-Audit 2026-10-02): eine Kern-/Vorbereitungsbohrung ist
+        # Eine Kern-/Vorbereitungsbohrung ist
         # der regulaere Ausgangszustand. Der Start ist frei, wenn die
         # Bohrung, die die vorherigen Steps hinterlassen haben (Rohr XI,
         # Bohren, Innen-Schruppen/-Schlichten - aufgerufen direkt vor dem
@@ -398,7 +407,7 @@ def _emitted_g76(op_lines: List[str],
 
 def _thread_tool_shape(settings: Dict[str, object], tool_num: int, internal: bool,
                        z_dir: float) -> Dict[str, object]:
-    """Aus der Werkzeugtabelle nachweisbare Schneide des Gewindewerkzeugs (18H, 2026-10-18) - nur Q, D, I/J nach
+    """Aus der Werkzeugtabelle nachweisbare Schneide des Gewindewerkzeugs - nur Q, D, I/J nach
     ihrer dokumentierten LinuxCNC-Bedeutung, keine Platten-/Halterabmessungen, kein angenommener Bezugspunkt, kein
     Zuschlag. Die eingemessenen X/Z-Offsets wendet LinuxCNC ueber G43 Hn an: der G76-Satz beschreibt bereits die
     Bahn des Steuerpunkts, die Offsets werden hier nicht noch einmal angewendet.
@@ -468,8 +477,8 @@ def _g76_rapid_collision(settings: Dict[str, object], internal: bool, stock_x: f
                          cache: Optional[Dict[str, object]] = None) -> Optional[Dict[str, object]]:
     """Alle Eilgaenge des Steps um das Gewinde (Anfahrt, jede G76-Zustellung, Rueckfahrt, Rueckzug - Bewegungen
     nach `g76_motion.g76_moves`, also wie im LinuxCNC-Interpreter mit der Verschiebung durch Q) gegen den
-    Materialstand vor dem Step (18J). Die nachweisbare Schneide (`tool_polygon`) wird entlang jeder Bewegung
-    gefuehrt. Oertlicher Materialstand (18L): vor jedem Eilgang das Material im Schwenkbereich minus die bis dahin
+    Materialstand vor dem Step. Die nachweisbare Schneide (`tool_polygon`) wird entlang jeder Bewegung
+    gefuehrt. Oertlicher Materialstand: vor jedem Eilgang das Material im Schwenkbereich minus die bis dahin
     tatsaechlich gefahrenen Vorschubflaechen - nur dort, wo sie liegen (`g76_motion.subtract`), exakt:
     - nachweisbar entfernt: Flaechen der nachweisbaren Schneide (Kreis, Kanten bis K/2);
     - hoechstens entfernt: Flaechen der groessten mit den Daten vereinbaren Schneide (Platte zwischen ihren Kanten, nach
@@ -490,7 +499,7 @@ def _g76_rapid_collision(settings: Dict[str, object], internal: bool, stock_x: f
     if cache is not None and "poly" in cache:
         poly, poly_out, widest = cache["poly"], cache["poly_out"], cache["widest"]
     else:
-        # Kreisbogen innen (Ecken auf dem Kreis) und aussen (Kanten tangential) angenaehert, 18N: was sicher getroffen
+        # Kreisbogen innen (Ecken auf dem Kreis) und aussen (Kanten tangential) angenaehert: was sicher getroffen
         # bzw. nachweisbar entfernt ist, mit dem inneren; ob eine Bewegung nachweisbar frei ist und was hoechstens
         # entfernt sein kann, mit dem aeusseren Polygon - die Annaeherung macht nie etwas freier oder sicherer
         poly = tool_polygon(shape, internal, z_dir, k_r if with_edges else None)
@@ -637,7 +646,7 @@ def _approach_candidates(settings: Dict[str, object], internal: bool, stock_x: f
                          g76: Dict[str, float], op_lines: List[str], z_dir: float,
                          start_pos: Optional[Tuple[float, float]], params: Dict[str, object],
                          stats: Dict[str, object]):
-    """Laengere Anlaufwege im 0,01-mm-Raster, aufsteigend und lueckenlos (18L), deren G76-Bewegungen alle frei sind
+    """Laengere Anlaufwege im 0,01-mm-Raster, aufsteigend und lueckenlos, deren G76-Bewegungen alle frei sind
     (`_g76_rapid_collision`: oertlicher Materialstand, kein Vorschub vor dem Start im Fertigteil). Endlicher
     Suchbereich, fachlich begruendet: liegt jede Zustellung - Start minus groesste Verschiebung durch Q (K/2 * tan Q)
     minus Breite der nachweisbaren Schneide - ausserhalb des Rohteils (vor ZA bei Fahrt nach -Z, hinter ZI bei Fahrt
@@ -711,7 +720,7 @@ def _approach_candidates(settings: Dict[str, object], internal: bool, stock_x: f
 def thread_end_profile_check(thread_op: Operation, settings: Dict[str, object],
                              op_lines: List[str],
                              start_pos: Optional[Tuple[float, float]] = None) -> Optional[Dict[str, object]]:
-    """Gewinde gegen Material ausserhalb des Gewindes (Aufgabe 18D.3/18F/18H, 2026-10-18), mit dem tatsaechlich
+    """Gewinde gegen Material ausserhalb des Gewindes, mit dem tatsaechlich
     ausgegebenen G76 (gerundet), der aus der Werkzeugtabelle nachweisbaren Schneide (`_thread_tool_shape`) und dem
     Materialstand direkt vor diesem Step (mit Freistichen, Einstichen und G70-Schlichtschnitten). rs274-belegt:
     G76 faehrt nie ueber den Endpunkt hinaus; nach jedem Zug zurueck auf die Antriebslinie und im Eilgang zum Start.
@@ -823,7 +832,7 @@ def thread_end_profile_check(thread_op: Operation, settings: Dict[str, object],
 
     edges_unchecked = not with_edges
     def rapid_finding() -> Optional[Dict[str, object]]:
-        """Bewegungspruefung (18J/18L) - erst, wenn Gewindestrecke und Ende frei sind: dort fuehrt ein kuerzeres
+        """Bewegungspruefung - erst, wenn Gewindestrecke und Ende frei sind: dort fuehrt ein kuerzeres
         Gewinde (mit erneuter Bewegungspruefung an der Programmkopie) zum Ziel."""
         rapid = _g76_rapid_collision(settings, internal, stock_x, shape, g76, op_lines, z_dir, start_pos,
                                      thread_start)
@@ -867,7 +876,7 @@ def thread_end_profile_check(thread_op: Operation, settings: Dict[str, object],
         "tip_extra": tip_extra, "tool": tool_num, "q": shape["q"], "edges": shape["edges"],
         "material_z": g76_start + z_dir * first, "overlap": overlap, "kind": kind,
         "proposal": None, "reason": None}
-    # 19I-4: auch mit Freistich wird ein Vorschlag berechnet - der Freistich liegt an der Schulter der Kontur (nicht am
+    # Auch mit Freistich wird ein Vorschlag berechnet - der Freistich liegt an der Schulter der Kontur (nicht am
     # Gewindeende) und verschiebt sich nicht mit; jede Kuerzung wird mit dem ganzen Programm nachgeprueft
     # (`_validate_thread_proposal`: die Bauraumpruefung lehnt ein Ende ausserhalb des Freistichs ab).
     # Ende vor den ersten Materialbereich legen (abzueglich der dort erreichten Breite), exakt nachpruefen
@@ -915,8 +924,8 @@ def _validate_thread_proposal(operations: List[Operation], program_settings: Dic
     except Exception as exc:                       # jede Ablehnung verwirft den Vorschlag
         cause = localized_cause(exc)
         return dict(finding, proposal=None, reason="candidate:" + (cause.key if cause is not None else "error"))
-    # 19J: ein Vorschlag muss im geaenderten Schritt frei von erkannten Widerspruechen sein. Warnungen ANDERER Schritte
-    # haengen nicht vom Vorschlag ab (sie stehen ohnehin im Dialog) - sie verwarfen sonst jeden Kandidaten (19J-3)
+    # Ein Vorschlag muss im geaenderten Schritt frei von erkannten Widerspruechen sein. Warnungen ANDERER Schritte
+    # haengen nicht vom Vorschlag ab (sie stehen ohnehin im Dialog) - sie verwarfen sonst jeden Kandidaten
     conflict = next((f for f in candidate_gate.findings if f.reason == REASON_CONFLICT and f.step == step), None)
     if conflict is not None:
         return dict(finding, proposal=None, reason="candidate:" + conflict.key)
@@ -926,7 +935,7 @@ def _validate_thread_proposal(operations: List[Operation], program_settings: Dic
 def _first_valid_approach(operations: List[Operation], program_settings: Dict[str, object], step: int,
                           finding: Dict[str, object]) -> Dict[str, object]:
     """Kleinster Anlaufweg des Rasters, dessen Bewegungen frei sind UND dessen ganze Programmkopie alle
-    Generatorpruefungen besteht (18L). Ohne solchen: Befund ohne Vorschlag, mit dem letzten Ablehnungsgrund."""
+    Generatorpruefungen besteht. Ohne solchen: Befund ohne Vorschlag, mit dem letzten Ablehnungsgrund."""
     last_reason = None
     for approach in finding["approach_candidates"]:
         proposal = {"approach_length": approach,
@@ -976,14 +985,14 @@ def _thread_end_collision(step: int, finding: Dict[str, object]) -> Tuple[str, D
 
 def _confirm_thread_end_collision(settings: Dict[str, object], step: int, tool: int,
                                   finding: Dict[str, object]) -> None:
-    """19J: ein erkannter Kollisionsbefund des Gewindewerkzeugs (G76-Zustellung/-Rueckzug, Profil am Gewindeende,
+    """Ein erkannter Kollisionsbefund des Gewindewerkzeugs (G76-Zustellung/-Rueckzug, Profil am Gewindeende,
     Schneide unter der Fuehrungslinie) ist eine bestaetigungspflichtige Werkzeugwarnung - mit dem geprueften
     Vorschlag in der Meldung. Ist das Gewindeende gar nicht bestimmbar, bleibt es eine Sperre."""
     if finding.get("end_z") is None:
         raise LocalizedValueError("message.thread.end_unverifiable", step=step)
     key, params = _thread_end_collision(step, finding)
     params.pop("tool", None)
-    # 19J-2: der gepruefte Vorschlag (Anlaufweg bzw. Gewindelaenge) wird im Dialog editierbar angeboten
+    # Der gepruefte Vorschlag (Anlaufweg bzw. Gewindelaenge) wird im Dialog editierbar angeboten
     proposal = finding.get("proposal") or {}
     correction = (("approach_length", proposal["approach_length"]) if "approach_length" in proposal
                   else ("length", proposal["length"]) if "length" in proposal else None)
@@ -991,7 +1000,7 @@ def _confirm_thread_end_collision(settings: Dict[str, object], step: int, tool: 
                     reason=REASON_CONFLICT, correction=correction, **params)
 
 
-# F9 (Praxis-Audit 2026-10-02): diese Step-Arten entfernen Material und sind
+# Diese Step-Arten entfernen Material und sind
 # nach einem Abstich nicht mehr erzeugbar. CONTOUR (reine Definition, kein
 # G-Code) und KEYWAY (rotierendes Fraeswerkzeug am abgetrennten Rest, kein
 # stiller Luftweg) bleiben erlaubt.
@@ -1001,7 +1010,7 @@ _MATERIAL_OPS_AFTER_PARTING = frozenset({
 
 
 def _is_parting_off(op: Operation) -> bool:
-    """F9: ein Abstich trennt das Werkstueck auf der bearbeiteten Seite ab.
+    """Ein Abstich trennt das Werkstueck auf der bearbeiteten Seite ab.
     Dasselbe Kriterium wie der o220-Zyklus in gcode_groove.py."""
     if op.op_type != OpType.GROOVE:
         return False
@@ -1016,7 +1025,7 @@ def _is_parting_off(op: Operation) -> bool:
 
 
 def _record_face_material(op: Operation, settings: Dict[str, object]) -> None:
-    """Planen im Materialzustand (Praxis-Audit 2026-10-02): aus den Step-
+    """Planen im Materialzustand: aus den Step-
     Parametern ist eindeutig bestimmbar, welcher Bereich der Stirnseite
     entfernt wurde - Z start_z -> end_z, X start_x -> end_x. Die Z-
     Zustellungen des G72-Zyklus und das Aufmass (D im Zyklus, hier
@@ -1040,7 +1049,7 @@ def _record_face_material(op: Operation, settings: Dict[str, object]) -> None:
     # Materialoberflaeche: aussen = X >= end_x (Planen schneidet von aussen
     # nach innen), Z ab der tatsaechlichen Stirnlage.
     z_face = end_z if mode in (1, 2) else end_z + allow_z
-    # Materialstand (2026-10-05): G72 raeumt nur bis start_x - ueber einer
+    # Materialstand: G72 raeumt nur bis start_x - ueber einer
     # noch hoeheren Materialoberflaeche (Planstart innerhalb des Rohteils)
     # bleibt ein Ring stehen; dort gilt der Bereich nicht als abgetragen.
     # Die Planebene (cuts, "faced") bleibt auf ihren X-Bereich beschraenkt.
@@ -1052,6 +1061,99 @@ def _record_face_material(op: Operation, settings: Dict[str, object]) -> None:
     )
     record["faced"] = True
     record["material_cuts"] = material_cuts
+
+
+def _check_stock_producibility(operations: List[Operation], stock) -> None:
+    """Bei nicht rotationssymmetrischem Rohteil ist eine vollstaendig runde Fertigflaeche nur bis zum Vollmaterialdurchmesser
+    herstellbar (`d_full` ist die obere Schranke des Ausgangsquerschnitts; Abschnitte, die kleiner gedreht werden, sind rund). Abgelehnt wird
+    das Schlichten einer Aussenkontur, deren Mantelflaeche zwischen Vollmaterial- und Rotationsdurchmesser liegt; reines Schruppen
+    (Zwischenbearbeitung) bleibt erlaubt. Aussengewinde, Innenmerkmale, Einstiche und Planen bewertet `stock_state` je Step mit dem
+    aktuellen Materialzustand. Keine Aenderung der Sollkontur."""
+    if stock.is_round:
+        return
+    contours = {str(op.params.get("name") or "").strip(): op for op in operations if op.op_type == OpType.CONTOUR}
+    shape_label = stock.label
+    for op in operations:
+        if op.op_type == OpType.ABSPANEN and not is_internal_side(op.params.get("side", 0)) \
+                and stock_is_finishing(op.params.get("mode")):
+            contour = contours.get(str(op.params.get("contour_name") or "").strip())
+            if contour is None or not contour.params.get("segments"):
+                continue
+            hit = partial_round_contour_hit(stock, build_contour_variants(contour.params)["finish_points"])
+            if hit is not None:
+                raise LocalizedValueError("message.stock.partial_round_contour", step=visible_step_number(operations, op),
+                                          diameter=f"{hit[0]:.3f}", x=f"{hit[0]:.3f}", z=f"{hit[1]:.3f}", shape=shape_label,
+                                          d_full=f"{stock.d_full:.3f}", d_rot=f"{stock.d_rot:.3f}")
+
+
+def _stock_step_findings(op: Operation, settings: Dict[str, object], step: int) -> List[Dict[str, object]]:
+    """Befunde zum Materialzustand VOR diesem Step (nicht rotationssymmetrisches Rohteil). Gibt `[]` bei Rundmaterial. Gegenstand sind
+    die geplanten Merkmale des Steps; der aktuelle Zustand stammt aus dem Materialstand der vorherigen Steps."""
+    stock = settings.get("_stock_geometry")
+    if stock is None or stock.is_round:
+        return []
+    params = op.params
+    if op.op_type == OpType.ABSPANEN and op.path:
+        points = [(float(p[0]), float(p[1])) for p in op.path]
+        if is_internal_side(params.get("side", 0)):
+            return stock_state.inner_feature(stock, settings, step, points, "contour")
+        return stock_state.external_contour(stock, settings, step, points)
+    if op.op_type == OpType.DRILL:
+        diameter = float_or_none(params.get("diameter"))
+        depth = float_or_none(op.path[-1][1]) if op.path else None
+        if depth is None and op.path:
+            raw = float_or_none(params.get("depth"))
+            depth = -abs(raw) if raw is not None else None
+        if diameter is None or diameter <= 0.0 or depth is None:
+            return []
+        if resolve_drill_mode(params) != "G84":
+            diameter = float_or_none(settings.get("_last_drill_diameter")) or diameter
+        z_front = float(settings.get("za") or 0.0)
+        return stock_state.drilled_bore(stock, settings, step, diameter, z_front, min(depth + drill_tip_length(diameter), z_front))
+    if op.op_type == OpType.THREAD:
+        major = float_or_none(params.get("major_diameter"))
+        length = float_or_none(params.get("length"))
+        if major is None or major <= 0.0 or length is None or length <= 0.0:
+            return []
+        z_a = float_or_none(params.get("thread_start_z")) or 0.0
+        z_b = z_a - abs(length)
+        relief = params.get("_derived_relief")
+        entry = float_or_none(relief.get("entry_z")) if isinstance(relief, dict) else None
+        if entry is not None and z_b < entry < z_a:
+            z_b = entry                     # das Gewindeende laeuft bestimmungsgemaess in den DIN-Freistich: dort kein Gewindeprofil
+        if is_internal_side(params.get("orientation", 0)):
+            return stock_state.internal_thread(stock, settings, step, major, z_a, z_b)
+        return stock_state.external_thread(stock, settings, step, major, z_a, z_b)
+    if op.op_type == OpType.FACE:
+        x_a, x_b = float_or_none(params.get("start_x")), float_or_none(params.get("end_x"))
+        z_a, z_b = float_or_none(params.get("start_z")), float_or_none(params.get("end_z"))
+        if None in (x_a, x_b, z_a, z_b):
+            return []
+        return stock_state.facing(stock, settings, step, x_a, x_b, z_a, z_b)
+    return []
+
+
+def _stock_apply_findings(findings: List[Dict[str, object]], op_lines: List[str], lang, sink, step: int, tool: int) -> None:
+    """Befunde des Steps ausgeben: `block` bricht ab, sonst NC-Kommentar am Step-Anfang; `warn` zusaetzlich im Hinweisdialog."""
+    parts = stock_state.classify(findings)
+    if parts["block"]:
+        first = parts["block"][0]
+        raise LocalizedValueError(str(first["key"]), **first["params"])
+    seen = set()
+    comment_lines: List[str] = []
+    for severity, prefix in (("warn", "WARN: "), ("hint", "WARN: "), ("info", "")):
+        for item in parts[severity]:
+            item = dict(item, params=dict(item["params"], step=step))        # Generatoren kennen die Listennummer nicht
+            marker = (item["key"], tuple(sorted((k, str(v)) for k, v in item["params"].items() if k != "step")))
+            if marker in seen:
+                continue
+            seen.add(marker)
+            text = sanitize_comment_text(gcode_comment(str(item["key"]), lang, **item["params"]))
+            wrapped = [text] if len(f"({prefix}{text})") < 240 else textwrap.wrap(text, width=200) or [""]
+            comment_lines.extend(f"({prefix}{part})" for part in wrapped)
+            if severity == "warn" and isinstance(sink, list):
+                sink.append({"key": item["key"], "step": step, "tool": tool, "params": item["params"], "hint": True})
+    op_lines[0:0] = comment_lines
 
 
 def visible_step_number(operations: List[Operation], op: Operation) -> int:
@@ -1073,7 +1175,7 @@ def generate_program_gcode(operations: List[Operation], program_settings: Dict[s
 
 def review_unverified_tool_geometry(operations: List[Operation], program_settings: Dict[str, object]) -> GeometryReview:
     """Sammellauf: erzeugt das Programm wie `generate_program_gcode`, protokolliert aber alle Werkzeugwarnungen
-    (unvollstaendige Werkzeugdaten und erkannte Widersprueche, 19J) statt beim ersten abzubrechen. Jede andere
+    (unvollstaendige Werkzeugdaten und erkannte Widersprueche) statt beim ersten abzubrechen. Jede andere
     Ablehnung wirft wie gewohnt - dann gibt es nichts freizugeben. Das Ergebnis enthaelt nie das Programm, nur die
     Befunde und das Freigabe-Token fuer genau diesen Stand."""
     settings = dict(program_settings or {})
@@ -1101,7 +1203,7 @@ def _geometry_note_lines(findings: List[GeometryFinding], lang: object, *, heade
     lines: List[str] = []
     for finding in findings:
         if finding.reason == REASON_CONFLICT:
-            # 19J: bestaetigter Widerspruch - die Meldung selbst steht im Programm (Kopf: ganz, Schritt: Kurzform)
+            # Bestaetigter Widerspruch - die Meldung selbst steht im Programm (Kopf: ganz, Schritt: Kurzform)
             if not header:
                 text = gcode_comment("gcode.comment.confirmed_conflict_step", lang, tool=f"{finding.tool:02d}")
             else:
@@ -1172,12 +1274,15 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
     operations = deepcopy(operations)
     settings = deepcopy(program_settings or {})
     gate = make_gate(settings.pop(ACK_KEY, None))
-    machine_limits = settings.pop(MACHINE_LIMITS_KEY, None)         # 20E: Maschinengrenzen nur fuer diesen Lauf
+    machine_limits = settings.pop(MACHINE_LIMITS_KEY, None)         # Maschinengrenzen nur fuer diesen Lauf
     machine_draft_ack = settings.pop(MACHINE_DRAFT_ACK_KEY, None)
     for key in list(settings):
         if key.startswith("_") or key.startswith("needs_step_") or key in ("sub_allocator", "contour_subs"):
             settings.pop(key)
     validate_finite_data(settings, "Programmkopf")
+    stock_geometry = normalize_stock_settings(settings)      # Rotationshuelle als xa, Vollmaterialdurchmesser getrennt
+    settings["_stock_geometry"] = stock_geometry
+    _check_stock_producibility(operations, stock_geometry)
     validate_external_retract_clearance(settings)
     for i, op in enumerate(operations):
         try:
@@ -1189,6 +1294,10 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
                     op.params.pop(key, None)
             if op.op_type == OpType.CONTOUR and "segments" in op.params:
                 op.path = build_contour_variants(op.params)["finish_primitives"]
+            if op.op_type == OpType.KEYWAY:
+                # Ein vorhandener Keilnut-Schritt (altes Projekt) sperrt die Erzeugung mit einer verstaendlichen
+                # Meldung - vor jeder Pflichtparameter-Pruefung, nie stillschweigend ausgelassen
+                raise LocalizedValueError("message.keyway.unsupported")
             if op.op_type in REQUIRED_KEYS:
                 require(op.params, REQUIRED_KEYS[op.op_type], op.op_type)
                 if op.op_type in (OpType.FACE, OpType.ABSPANEN, OpType.KEYWAY, OpType.DRILL):
@@ -1261,7 +1370,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
             continue
         side_internal = is_internal_side(abspanen_op.params.get("side", 0))
         candidates = [feature for feature in automatic_reliefs if bool(feature.get("internal")) == side_internal]
-        # F4 (Praxis-Audit 2026-10-02): der Anker einer Innenkontur ist die
+        # Der Anker einer Innenkontur ist die
         # Kernbohrung (Konturdurchmesser), nicht der Nenndurchmesser. Eine
         # Kontur im Nenn-Ø wird dagegen weiter abgelehnt (in ihr entstuende
         # kein Gewindeprofil); aussen unveraendert der Nenndurchmesser.
@@ -1288,7 +1397,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
                 thread_op.params["_derived_relief"] = dict(feature)
                 relief_users.setdefault(id(thread_op), []).append(abspanen_op)
 
-    # Gewinde-Freistich nicht hergestellt (2026-10-05): das Gewinde setzt
+    # Gewinde-Freistich nicht hergestellt: das Gewinde setzt
     # seinen DIN-Freistich als Gewindeauslauf voraus (G76-Ueberdeckung, freier
     # Bereich der Startpruefung). Stellt keiner der Abspan-Steps, ueber die
     # der Freistich der Kontur zugeordnet ist, ihn mit seinem tatsaechlichen
@@ -1323,7 +1432,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
                 thread_op = relief_threads.get(int(feature.get("_thread_op_id", 0) or 0))
                 raise _relief_error(problem, fit, feature, thread_op, operations, source_operations, source_settings,
                                     settings)
-            # Seitenrichtige Meldung (2026-10-06): innen muss die Kontur die
+            # Seitenrichtige Meldung: innen muss die Kontur die
             # Bohrung auf dem Kern-Ø enthalten, nicht den Gewinde-Nenn-Ø.
             thread_op = relief_threads.get(int(feature.get("_thread_op_id", 0) or 0))
             unassigned = relief_unassigned_problem(feature, thread_op)
@@ -1343,8 +1452,8 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
             thread_contours.append((is_internal_side(abspanen_op.params.get("side", 0)), build_contour_variants(contour_op.params)))
     step_ops = [op for op in operations if op.op_type != OpType.PROGRAM_HEADER]
     for thread_op in step_ops:
-        # Innengewinde erst im Ablauf direkt vor ihrem Step (F4, Praxis-Audit
-        # 2026-10-02): massgeblich ist die Bohrung, die die VORHERIGEN Steps
+        # Innengewinde erst im Ablauf direkt vor ihrem Step:
+        # massgeblich ist die Bohrung, die die VORHERIGEN Steps
         # hinterlassen haben - dieser Materialstand entsteht erst beim Erzeugen.
         if (thread_op.op_type == OpType.THREAD and not is_internal_side(thread_op.params.get("orientation", 0))
                 and not _thread_start_is_free(thread_op, operations, settings, thread_contours)):
@@ -1377,7 +1486,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
     footer_lines_from_settings = [str(x) for x in settings.get("footer_lines", []) or []]
     park_mode = str(settings.get("park_mode", "toolchange") or "toolchange").strip().lower()
     if park_mode == "program_start":
-        # LES-Audit 2026-09-23 (Programmende-Positionen): die Startposition
+        # Die Startposition
         # kann nur zur LAUFZEIT bekannt sein (Werkstattbediener faehrt vor
         # Zyklusstart frei), niemals zum Zeitpunkt der G-Code-Erzeugung -
         # deshalb #<_x>/#<_z> (Interpreter-Parameter, "current relative
@@ -1390,7 +1499,17 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
         header_lines.append("#<_les_start_x> = #<_x>")
         header_lines.append("#<_les_start_z> = #<_z>")
         header_lines.append("")
-    header_lines.extend(["G18 G7 G90 G91.1 G40 G80", "G20" if str(unit).strip().lower() in ("inch", "in", "zoll", "imperial") else "G21", "G95", "G54", ""])
+    header_lines.extend(["G18 G7 G90 G91.1 G40 G80", "G20" if str(unit).strip().lower() in ("inch", "in", "zoll", "imperial") else "G21", "G95", work_coordinate_system(settings), ""])
+    stock_info = settings.get("_stock_geometry")
+    if stock_info is not None and not stock_info.is_round:
+        # Rohteilform und die beiden Durchmesser im Programmkopf; Hinweis auf unterbrochenen Schnitt
+        common = dict(d_rot=f"{stock_info.d_rot:.3f}", d_full=f"{stock_info.d_full:.3f}")
+        if stock_info.edges is None:
+            header_lines.append("(" + sanitize_comment_text(gcode_comment(
+                "gcode.comment.stock_rectangle", lang, w=f"{stock_info.width:g}", h=f"{stock_info.height:g}", **common)) + ")")
+        else:
+            header_lines.append("(" + sanitize_comment_text(gcode_comment(
+                "gcode.comment.stock_polygon_odd" if stock_info.edges % 2 else "gcode.comment.stock_polygon", lang, n=stock_info.edges, sw=f"{stock_info.across_flats:g}", **common)) + ")")
     header_lines.append(f"({gcode_comment('gcode.comment.safety_params_begin', lang)})")
     xt = settings.get("xt")
     zt = settings.get("zt")
@@ -1478,7 +1597,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
     def _check_jaw_limit(op: Operation, op_lines: List[str], settings: Dict[str, object],
                          start_z: Optional[float], start_x: Optional[float] = None,
                          active_tool: Optional[int] = None) -> None:
-        """F7 (Praxis-Audit 2026-10-02): ZB ist die Backengrenze. Kein Teil
+        """ZB ist die Backengrenze. Kein Teil
         eines Aussenwerkzeugs (Steuerpunkt, Schneidenkreis auch unter
         G41.1/G42.1, Einstichplatte, Gewindeprofil) darf naeher als der
         Backen-Sicherheitsrand an ZB oder dahinter fahren. Innenbearbeitung
@@ -1609,32 +1728,32 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
         if op.op_type == OpType.DRILL and resolve_drill_mode(op.params) != "G84":
             # Gewindebohren (G84) oeffnet keinen zylindrischen Freiraum ueber die
             # Kernbohrung hinaus (Gewindeprofil) - nur Bohrzyklen gehen in den
-            # Materialstand (2026-10-05; bisher auch G84 mit dem eingetragenen Ø).
+            # Materialstand (bisher auch G84 mit dem eingetragenen Ø).
             drill_diameter = float_or_none(op.params.get("diameter"))
             from .jaw_limit import tool_nose as _drill_tool_nose
             drill_tool_radius, _ = _drill_tool_nose(settings, get_tool_number(op.params))
             if drill_diameter is not None and drill_diameter > 0.0 and drill_tool_radius > 1e-9:
-                # 19J: weicht der Bohrer-Ø der Werkzeugtabelle ab (bestaetigte Warnung), gilt der kleinere als Bohrung
+                # Weicht der Bohrer-Ø der Werkzeugtabelle ab (bestaetigte Warnung), gilt der kleinere als Bohrung
                 drill_diameter = min(drill_diameter, 2.0 * drill_tool_radius)
             if drill_diameter is not None and drill_diameter > 0.0:
                 settings["_last_drill_diameter"] = drill_diameter
             # Die Tiefe steht im Bohrpfad (Panel: build_drill_path) bzw. in
             # params["depth"] (positiv, wie G8x). Ohne Bohrpfad erzeugt
             # generate_drill_gcode keinen Bohrzyklus - dann darf auch keine
-            # Bohrung in den Materialstand (Sicherheitsblock 2026-10-04).
+            # Bohrung in den Materialstand.
             drill_depth = float_or_none(op.path[-1][1]) if op.path else None
             if drill_depth is None and op.path:
                 _d_raw = float_or_none(op.params.get("depth"))
                 drill_depth = -abs(_d_raw) if _d_raw is not None else None
-            # Ohne Bohrer-Ø (Integrationsaudit 2026-10-05) traegt der Step
+            # Ohne Bohrer-Ø traegt der Step
             # nichts in den Materialstand ein - ein Ø0-Datensatz machte den
             # Innen-Materialstand sonst "bekannt" (Schruppstart, Kernloch).
             if drill_depth is not None and (drill_diameter or 0.0) > 0.0:
-                # F5 (Praxis-Audit 2026-10-02): die Bohrung gehoert zum
+                # Die Bohrung gehoert zum
                 # Materialstand (innen). Die Bohrtiefe ist die Position der
                 # Spitze (LES-Definition, `build_drill_path`): der volle Ø
                 # reicht nur bis zum Spitzenansatz, darunter der Kegel bis zur
-                # Spitze (2026-10-05; bisher voller Ø bis zur Spitze - der
+                # Spitze (bisher voller Ø bis zur Spitze - der
                 # Kegel galt als frei). Liegt der Spitzenansatz vor der Stirn,
                 # beginnt der Kegel an der Stirn mit dem dort erreichten Ø.
                 _za = float(settings.get("za") or 0.0) + 1e-3
@@ -1668,7 +1787,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
                 _check_jaw_limit(op, after, settings, None)
                 if op.op_type == OpType.ABSPANEN:
                     # Anfahrt nach dem Werkzeugwechsel gehoert zur Bewegungs-
-                    # pruefung des Innen-Abspanens (2026-10-05, ZRI hinter dem Teil).
+                    # pruefung des Innen-Abspanens (ZRI hinter dem Teil).
                     known = previous_pos if None not in previous_pos else None
                     _, changed_at = _motion_segments(before, known, with_end=True)
                     if not _toolchange_position_is_les(settings):
@@ -1705,7 +1824,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
             tool_desc = f" | T{tool_val}: {sanitize_comment_text(tools[tool_val].get('comment', ''))}"
         start_z_before_op = _motion_state(settings).z
         start_x_before_op = _motion_state(settings).x
-        # F9 (Praxis-Audit 2026-10-02): nach einem Abstich ist das Werkstueck
+        # Nach einem Abstich ist das Werkstueck
         # auf der bearbeiteten Seite abgetrennt - weitere materialbearbeitende
         # Steps duerfen nicht stillschweigend erzeugt werden.
         if settings.pop("_parted_off", False) and op.op_type in _MATERIAL_OPS_AFTER_PARTING:
@@ -1718,16 +1837,20 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
                     and not _thread_start_is_free(op, operations, settings, thread_contours)):
                 raise LocalizedValueError("message.thread.start_in_material",
                                           start_z=float(op.params.get("thread_start_z", 0.0) or 0.0))
+            settings.pop(stock_state.FINDINGS_KEY, None)
+            stock_findings = _stock_step_findings(op, settings, list_number)
             op_lines = _extract_sub_blocks(gcode_for_operation(op, settings))
+            stock_findings = stock_findings + list(settings.pop(stock_state.FINDINGS_KEY, None) or [])
             if op.op_type == OpType.THREAD:
                 # Gewinde gegen Material ausserhalb des Gewindes mit dem ausgegebenen G76 und dem Materialstand direkt
-                # vor diesem Step (2026-10-18); die Pruefungen des Gewindegenerators haben Vorrang
+                # vor diesem Step; die Pruefungen des Gewindegenerators haben Vorrang
                 end_finding = thread_end_profile_check(op, settings, op_lines,
                                                        (start_x_before_op, start_z_before_op))
                 end_note = None
+                confirmed_by_gate = False
                 reason = (end_finding or {}).get("reason")
                 if reason in ("no_material_state", "tool_unknown", "edges_unchecked", "moves_unproven"):
-                    # Nicht durchgefuehrte bzw. nur teilweise moegliche Pruefung ist keine bestandene (18H): sichtbar im
+                    # Nicht durchgefuehrte bzw. nur teilweise moegliche Pruefung ist keine bestandene: sichtbar im
                     # Programm und im Panel; der nicht beschriebene Bereich liegt beim Anwender
                     end_note = {"no_material_state": "gcode.comment.thread_end_material_unchecked",
                                 "tool_unknown": "gcode.comment.thread_end_tool_unchecked",
@@ -1738,7 +1861,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
                 derived = op.params.get("_derived_relief")
                 if end_note is not None and isinstance(derived, dict) and derived.get("relief_needed", True):
                     if reason in ("tool_unknown", "edges_unchecked"):
-                        # Fall C (19I-4): die DIN-76-Kontur ist gueltig, die Schneide des Gewindewerkzeugs aber nicht
+                        # Fall C: die DIN-76-Kontur ist gueltig, die Schneide des Gewindewerkzeugs aber nicht
                         # vollstaendig bekannt - die Kollisionsfreiheit Werkzeug/Freistich ist nicht nachweisbar. Wie jede
                         # Klasse-B-Pruefung der Werkzeuggeometrie: ohne ausdrueckliche Freigabe (Dialog, Token) wird
                         # abgelehnt; nur genau dieser Befund entfaellt, alle anderen Pruefungen laufen weiter. Nachgewiesene
@@ -1748,6 +1871,19 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
                                         step=list_number)
                     else:
                         relief_note = "gcode.comment.thread_relief_unverified"
+                elif end_note is not None and reason in ("tool_unknown", "edges_unchecked"):
+                    # Gewinde ohne Werkzeugtabelle bzw. mit unvollstaendigen Werkzeugdaten bleibt erzeugbar. Im
+                    # Sammel-/Freigabelauf des Panels wird die fehlende Pruefmoeglichkeit ueber die gemeinsame Freigabe
+                    # (Dialog, Abbrechen als Standard) bestaetigt; ohne Freigabelauf (Generator-API) bleibt es beim
+                    # Kommentar und Hinweis. Fehlender Eintrag in geladener Tabelle: Vollstaendigkeitspruefung.
+                    gate = gate_for(settings)
+                    if gate is not None and gate.active:
+                        tool_no = get_tool_number(op.params)
+                        key = ("message.thread.tool_table_missing"
+                               if thread_tool_data_state(tools, tool_no) == "table_missing"
+                               else "message.thread.tool_geometry_unverified")
+                        gate_unverified(settings, key, tool=tool_no, skipped=("thread_end_tool_check",), step=list_number)
+                        confirmed_by_gate = True
                 if end_note is not None:
                     note = sanitize_comment_text(gcode_comment(end_note, lang, step=list_number,
                                                                tool=f"{get_tool_number(op.params):02d}"))
@@ -1755,7 +1891,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
                     parts = [note] if len(f"(WARN: {note})") < 240 else textwrap.wrap(note, width=200) or [""]
                     op_lines[0:0] = [f"(WARN: {part})" for part in parts]
                     sink = (source_settings or {}).get(GENERATION_NOTES_KEY)
-                    if isinstance(sink, list):
+                    if isinstance(sink, list) and not confirmed_by_gate:    # bestaetigte Luecke nicht zweimal melden
                         sink.append({"key": end_note, "step": list_number, "tool": get_tool_number(op.params)})
                     if relief_note is not None:
                         extra = sanitize_comment_text(gcode_comment(relief_note, lang, step=list_number,
@@ -1778,7 +1914,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
             _check_jaw_limit(op, op_lines, settings, start_z_before_op, start_x_before_op)
             if op_lines and (op.op_type == OpType.FACE
                              or (op.op_type == OpType.ABSPANEN and not is_internal_side(op.params.get("side", 0)))):
-                # Aussenwerkzeug mit Kante hinter der Spitze (2026-10-09): die
+                # Aussenwerkzeug mit Kante hinter der Spitze: die
                 # ausgegebenen Eilgaenge gegen den Restmaterialstand ausgewertet.
                 rear_warning = external_step_audit(
                     op_lines, settings, get_tool_number(op.params),
@@ -1791,6 +1927,9 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
                     # with room left for optional line numbers on export.
                     parts = textwrap.wrap(rear_warning[len("(WARN: "):-1], width=220)
                     op_lines[0:0] = [f"(WARN: {part})" for part in parts]
+            if stock_findings:
+                _stock_apply_findings(stock_findings, op_lines, lang, (source_settings or {}).get(GENERATION_NOTES_KEY),
+                                      list_number, get_tool_number(op.params))
             if op.op_type == OpType.GROOVE and _is_parting_off(op):
                 settings["_parted_off"] = True
             if op.op_type == OpType.FACE:
@@ -1831,7 +1970,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
     lines.extend(main_flow_lines)
     end_lines = footer_lines_from_settings or get_end_park_lines(settings)
     # Programmende nach einer Innenbearbeitung mit Rueckzugsebene hinter der
-    # Rohteil-Stirn (2026-10-05): die Endfahrt begann schraeg am Innenpunkt
+    # Rohteil-Stirn: die Endfahrt begann schraeg am Innenpunkt
     # und lief je nach Endposition durch das Rohteil. Erst wie vor einem
     # Werkzeugwechsel axial auf die aeussere Z-Ebene, dann radial auf die
     # aeussere X-Ebene. Ebene vor der Stirn: unveraendert.
@@ -1851,7 +1990,7 @@ def _generate_program(operations: List[Operation], program_settings: Dict[str, o
     lines.extend(["M5", "M9", "M30", "%"])
     invalid_arc = first_invalid_arc(lines)
     if invalid_arc is not None:
-        # Sicherheitsnetz (2026-10-17): kein Programm mit einem Bogen, den LinuxCNC als "Zero-radius arc" o. Ae.
+        # Sicherheitsnetz: kein Programm mit einem Bogen, den LinuxCNC als "Zero-radius arc" o. Ae.
         # ablehnen wuerde; die Kontur selbst prueft schon beim Erzeugen (`build_contour_variants`).
         raise LocalizedValueError("message.gcode.invalid_arc", line=invalid_arc[0], reason=invalid_arc[1],
                                   r1=f"{invalid_arc[2]:.4f}", r2=f"{invalid_arc[3]:.4f}")

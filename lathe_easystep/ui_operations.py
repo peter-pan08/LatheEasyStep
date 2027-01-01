@@ -37,6 +37,49 @@ CONTOUR_ORIENTATION_OPTIONS = [
 
 
 def load_operation_params_to_form(handler, op: Operation) -> None:
+    """Schritt ins Formular laden und danach die Werkzeugvorschauen aktualisieren.
+
+    Die Widgetwerte werden unter blockSignals gesetzt, daher loest das Laden den Vorschau-Slot nicht aus; ohne diese zentrale
+    Aktualisierung blieben die Werkzeugbilder nach Laden/Schrittwechsel leer bzw. beim vorherigen Schritt stehen."""
+    try:
+        _load_operation_params_to_form(handler, op)
+    finally:
+        _refresh_tool_previews_after_load(handler)
+        _record_form_baseline(handler, op)
+
+
+def _record_form_baseline(handler, op: Operation) -> None:
+    """Formularinhalt unmittelbar nach dem Laden merken.
+
+    Aeltere Projektdateien kennen neuere Parameter nicht; das Formular zeigt dafuer Vorgabewerte. Beim Verlassen des Schritts
+    uebernahm `sync_form_to_operation` diese Vorgaben und markierte das Projekt als "geaendert", obwohl der Anwender nichts
+    angefasst hatte (nur Schritt anklicken genuegte). Mit dem Vergleich gegen diesen Stand zaehlen nur echte Eingaben."""
+    try:
+        if op.op_type == OpType.PROGRAM_HEADER:
+            collected = handler._collect_program_header()
+        else:
+            collected = handler._collect_params(op.op_type)
+        handler._form_baseline = {"op": op, "content": _baseline_content(collected)}
+    except Exception:
+        handler._form_baseline = None
+
+
+def _baseline_content(params) -> dict:
+    from .ui_program import _content
+    return dict(_content(params))
+
+
+def _refresh_tool_previews_after_load(handler) -> None:
+    try:
+        handler._update_tool_previews()
+    except Exception as exc:  # Vorschau darf das Laden nie verhindern
+        try:
+            handler._log(f"[LatheEasyStep] tool preview refresh failed: {exc}", level="warning")
+        except Exception:
+            pass
+
+
+def _load_operation_params_to_form(handler, op: Operation) -> None:
     handler._setup_param_maps()
     if op.op_type == OpType.PROGRAM_HEADER:
         handler._load_program_header_to_form(op.params)
@@ -48,12 +91,11 @@ def load_operation_params_to_form(handler, op: Operation) -> None:
             continue
         if key == "spindle_mode" and key not in op.params:
             # Aeltere/geladene Operationen ohne gespeicherten spindle_mode
-            # (Parameter existiert erst seit LES-013) duerfen die Combo NICHT
+            # (der Parameter wurde spaeter eingefuehrt) duerfen die Combo NICHT
             # auf dem Wert der zuvor angezeigten Operation stehen lassen -
             # sonst zeigt z. B. ein Wechsel von einer CSS- zu einer
             # Festdrehzahl-Operation weiterhin "CSS" und damit das falsche
-            # Feld (Drehzahl/Schnittgeschwindigkeit) an (realer Bugreport:
-            # "die Umschaltung der Anzeige funktioniert nicht zuverlaessig").
+            # Feld (Drehzahl/Schnittgeschwindigkeit) an.
             # Fehlender Wert faellt explizit auf "fixed" (G97) zurueck -
             # rueckwaertskompatibel zum bisherigen alleinigen Verhalten.
             widget.blockSignals(True)
@@ -62,7 +104,7 @@ def load_operation_params_to_form(handler, op: Operation) -> None:
             widget.blockSignals(False)
             continue
         if key == "preclear_depth" and key not in op.params:
-            # Vorraeumen (2026-10-01): Steps ohne diesen Wert (vorher erstellt)
+            # Vorraeumen: Steps ohne diesen Wert (vorher erstellt)
             # zeigen ausdruecklich 0 = "nicht gesetzt" - nicht den Wert des
             # zuvor angezeigten Steps. Der Generator lehnt 0 mit Grund ab,
             # sobald vorgeraeumt werden muss.
@@ -107,7 +149,7 @@ def load_operation_params_to_form(handler, op: Operation) -> None:
                 except Exception:
                     data_idx = -1
                 if data_idx < 0:
-                    # Funktionsaudit 2026-09-29: Werkzeug nicht in der geladenen
+                    # Werkzeug nicht in der geladenen
                     # Tabelle (z. B. Programm mit anderer tool.tbl) - vorher
                     # sprang die Combo auf "0"; beim naechsten Abgleich bekam
                     # der Step still Werkzeug 0. Die Nummer bleibt als eigener,

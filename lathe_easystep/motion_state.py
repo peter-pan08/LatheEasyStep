@@ -1,4 +1,4 @@
-"""Zentraler Bewegungszustand fuer die G-Code-Erzeugung (LES-022, erste Etappe).
+"""Zentraler Bewegungszustand fuer die G-Code-Erzeugung.
 
 Ersetzt die bisherigen ad-hoc settings-Keys `_is_at_safe`/`_safe_x`/`_safe_z`
 durch ein typisiertes Objekt. `MotionState` haelt ausschliesslich die zuletzt
@@ -53,7 +53,7 @@ class MotionState:
 
 @dataclass
 class SpindleState:
-    """CSS(G96)-Modalzustand (LES-022, zweite Etappe).
+    """CSS(G96)-Modalzustand.
 
     `pending` ist eine vorbereitete, aber noch nicht aktivierte CSS-Anfahrt
     (Werkzeug bereits gewaehlt, G97-Anfahrdrehzahl bereits ausgegeben, aber

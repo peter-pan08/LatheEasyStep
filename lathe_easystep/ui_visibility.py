@@ -5,6 +5,7 @@ import re
 from qtpy import QtCore, QtWidgets
 
 from .gcode_utils import is_internal_side
+from .model import OpType
 
 def handle_global_change(handler, *args, **kwargs):
     sender_name = ""
@@ -24,6 +25,10 @@ def handle_global_change(handler, *args, **kwargs):
         # ueberschreiben lassen.
         handler._apply_chuck_safety_preset()
     handler._update_program_visibility()
+    try:
+        update_stock_info(handler)
+    except Exception:
+        pass
     handler._update_retract_visibility()
     handler._update_subspindle_visibility()
     handler._update_face_visibility()
@@ -141,7 +146,7 @@ def apply_chuck_safety_preset(handler) -> None:
     previous_size = getattr(handler, "_last_chuck_size_mm", None)
     handler._last_chuck_size_mm = size_mm
     if size_mm <= 0:
-        # Bedienfehler-Block 2026-10-05: beim Wechsel Futter -> "Kein Futter"
+        # Beim Wechsel Futter -> "Kein Futter"
         # blieben die Sperrwerte des vorherigen Futters stehen. Mit Futter
         # schreibt die Vorgabe diese drei Felder bei jeder Programmkopf-
         # Aenderung neu - sie stammen dann aus dem Preset und werden auf den
@@ -193,7 +198,7 @@ def apply_chuck_safety_preset(handler) -> None:
             x_min = 0.0
             x_max = max(float(size_mm) * 0.6, 2.0 * jaw_clearance)
     if abs(float(zb)) > 1e-9:
-        # F7 (Praxis-Audit 2026-10-02, Definition des Anwenders): ZB ist der
+        # ZB ist der
         # Beginn der Spannbacken. Die Sperrzone beginnt dort, erweitert um den
         # Sicherheitsrand der Backen zur Werkstueckseite - wie radial ueber
         # den Futterdurchmesser hinaus. Bisher ZB - Backentiefe - Rand: die
@@ -225,13 +230,13 @@ def apply_unit_suffix(handler):
         if name in angle_fields:
             sb.setSuffix(" °")
             continue
-        if name in ("program_s1", "program_s3") or "spindle" in name.lower():
+        if name == "program_s3" or "spindle" in name.lower():
             sb.setSuffix("")
             continue
         sb.setSuffix(feed_suffix if "feed" in name.lower() else unit_suffix)
     if not hasattr(handler, "_labels_cleaned") or not handler._labels_cleaned:
         for lbl in root.findChildren(QtWidgets.QLabel):
-            # 19I-6: berechnete Anzeigen (z. B. Freistich-Infozeile "Form A: Laenge ... (Stirn ...)") sind keine
+            # Berechnete Anzeigen (z. B. Freistich-Infozeile "Form A: Laenge ... (Stirn ...)") sind keine
             # Beschriftungen mit Einheit in Klammern - nicht kuerzen
             if lbl.property("les_computed_text"):
                 continue
@@ -311,6 +316,64 @@ def update_program_visibility(handler, shape=None):
         w = widgets.get(key)
         if w is not None:
             w.setVisible(bool(visible))
+
+
+def _update_polygon_size_label(handler, header) -> None:
+    """Der gespeicherte Wert `sw` ist stets der Inkreisdurchmesser. Nur bei gerader Kantenzahl ist das die Schluesselweite
+    (Abstand gegenueberliegender Flaechen); bei ungerader Kantenzahl liegt einer Flaeche eine Ecke gegenueber, die Eingabe heisst dann
+    Inkreisdurchmesser. Nur die Beschriftung aendert sich, nie der Wert."""
+    from .ui_helpers import translate as _tr
+    label = getattr(handler, "label_prog_sw", None)
+    if label is None:
+        lookup = getattr(handler, "_get_widget_by_name", None)
+        label = lookup("label_prog_sw") if lookup else None
+        handler.label_prog_sw = label
+    if label is None:
+        return
+    try:
+        odd = int(round(float(header.get("n_edges")))) % 2 == 1
+    except (TypeError, ValueError):
+        odd = False
+    label.setText(_tr(handler, "text.label_prog_sw_incircle" if odd else "text.label_prog_sw"))
+
+
+def update_stock_info(handler) -> None:
+    """Berechnete Rohteilgroessen (Rotationsdurchmesser, Vollmaterialdurchmesser) als Textzeile; nur lesbar, aus der
+    zentralen `stock_geometry` - keine eigene Rechnung im Formular. Rund/Rohr: Zeile ausgeblendet."""
+    from . import stock_geometry
+    from .ui_helpers import translate as _tr
+    label = getattr(handler, "program_stock_info", None)
+    if label is None:
+        lookup = getattr(handler, "_get_widget_by_name", None)
+        label = lookup("program_stock_info") if lookup else None
+        handler.program_stock_info = label
+    if label is None:
+        return
+    try:
+        header = handler._collect_program_header()
+    except Exception:
+        return
+    shape = stock_geometry.normalize_shape(header.get("shape"))
+    _update_polygon_size_label(handler, header)
+    if shape not in stock_geometry.NON_ROUND_SHAPES:
+        label.setVisible(False)
+        return
+    try:
+        geometry = stock_geometry.from_settings(header)
+    except Exception:
+        label.setText(_tr(handler, "text.stock_info.invalid"))
+        label.setVisible(True)
+        return
+    values = dict(d_rot=f"{geometry.d_rot:.3f}", d_full=f"{geometry.d_full:.3f}")
+    if geometry.shape == stock_geometry.SHAPE_RECTANGLE:
+        text = _tr(handler, "text.stock_info.rectangle", w=f"{geometry.width:g}", h=f"{geometry.height:g}", **values)
+    else:
+        odd = geometry.edges % 2 == 1
+        text = _tr(handler, "text.stock_info.polygon_odd" if odd else "text.stock_info.polygon", n=geometry.edges,
+                   sw=f"{geometry.across_flats:g}", **values)
+    label.setText(text)
+    label.setToolTip(_tr(handler, "tooltip.stock_info"))
+    label.setVisible(True)
 
 
 def update_retract_visibility(handler, widget=None, mode_in=None):
@@ -415,7 +478,7 @@ _SPINDLE_MODE_OPERATION_PREFIXES = ("face", "parting", "groove", "thread")
 
 
 def update_spindle_mode_visibility(handler, *args, **kwargs):
-    """LES-013: G96/G97 ist pro Operation waehlbar (Planen/Abspanen/Einstich/
+    """G96/G97 ist pro Operation waehlbar (Planen/Abspanen/Einstich/
     Gewinde - Bohren bewusst ausgenommen, da sich der Werkzeugdurchmesser
     beim Bohren nicht aendert und CSS dort keinen Zweck erfuellt). Je nach
     gewaehltem Modus wird entweder das Drehzahlfeld (U/min, G97) oder das
@@ -530,6 +593,46 @@ def update_face_visibility(handler):
         handler.face_edge_size.setVisible(True)
 
 
+# Bearbeitungsarten ohne G-Code-Erzeugung werden in der regulaeren Oberflaeche nicht angeboten. Der Reiter
+# bleibt an seiner Position (Tab-Indizes aller anderen Bearbeitungsarten unveraendert) und wird nur ausgeblendet;
+# Implementierung, Datenstrukturen und Sprachschluessel bleiben fuer eine spaetere Reaktivierung erhalten.
+HIDDEN_OP_TYPES = frozenset({OpType.KEYWAY})
+_HIDDEN_TAB_NAMES = ("tabKeyway",)
+
+
+def hide_unsupported_tabs(handler) -> None:
+    tabs = getattr(handler, "tab_params", None)
+    if tabs is None or not hasattr(tabs, "setTabVisible"):
+        return
+    for name in _HIDDEN_TAB_NAMES:
+        for idx in range(tabs.count()):
+            page = tabs.widget(idx)
+            if page is not None and page.objectName() == name:
+                tabs.setTabVisible(idx, False)
+                if tabs.currentIndex() == idx:
+                    tabs.setCurrentIndex(1)
+
+
+# Eingaben, die der Generator (noch) nicht auswertet. Sie bleiben sichtbar (gespeicherte Programme behalten ihre Werte),
+# sind aber gesperrt und sagen im Tooltip, warum - nichts wirkt stillschweigend nicht. Wie die Gegenspindel-Eingaben oben.
+UNSUPPORTED_CONTROLS = {
+    "face_finish_direction": "tooltip.control_not_evaluated.face_finish_direction",
+}
+
+
+def apply_unsupported_controls(handler) -> None:
+    """Sperrt nicht ausgewertete Eingaben (die Rohteilformen Rechteck/Vieleck sind umgesetzt und waehlbar)."""
+    from .ui_helpers import translate as _tr
+    for name, key in UNSUPPORTED_CONTROLS.items():
+        widget = getattr(handler, name, None)
+        if widget is None:
+            lookup = getattr(handler, "_get_widget_by_name", None)
+            widget = lookup(name) if lookup else None
+        if widget is not None:
+            widget.setEnabled(False)
+            widget.setToolTip(_tr(handler, key))
+
+
 def update_drill_visibility(handler):
     try:
         root = handler.w.get("MainWindow", None)
@@ -546,6 +649,7 @@ def update_drill_visibility(handler):
             handler.label_drill_peck_depth = root.findChild(QtWidgets.QLabel, "label_drill_peck_depth")
         if getattr(handler, "drill_peck_depth", None) is None:
             handler.drill_peck_depth = root.findChild(QtWidgets.QDoubleSpinBox, "drill_peck_depth")
+    update_drill_feed_label(handler, root)
     if getattr(handler, "drill_mode", None) is None:
         return
     mode_idx = handler.drill_mode.currentIndex()
@@ -559,6 +663,29 @@ def update_drill_visibility(handler):
         handler.label_drill_peck_depth.setVisible(peck_visible)
     if getattr(handler, "drill_peck_depth", None) is not None:
         handler.drill_peck_depth.setVisible(peck_visible)
+
+
+def update_drill_feed_label(handler, root=None):
+    """Bei G84 Gewindebohren steht im Vorschubfeld die Gewindesteigung (G95, F = Steigung). Nur Beschriftung,
+    Tooltip und Einheit folgen der Bohrart - der gespeicherte Wert (`feed`) und der G-Code bleiben unveraendert."""
+    from .ui_helpers import translate as _tr
+    def find(attr, name):
+        widget = getattr(handler, attr, None)
+        if widget is None and root is not None:
+            widget = root.findChild(QtWidgets.QWidget, name)
+        if widget is None:
+            lookup = getattr(handler, "_get_widget_by_name", None)
+            widget = lookup(name) if lookup else None
+        return widget
+
+    mode, label, spin = find("drill_mode", "drill_mode"), find("label_28", "label_28"), find("drill_feed", "drill_feed")
+    if mode is None or label is None or spin is None:
+        return
+    data = mode.currentData()
+    tapping = (data == "g84") if data is not None else mode.currentIndex() == 4
+    label.setText(_tr(handler, "text.label_drill_pitch" if tapping else "text.label_28"))
+    spin.setToolTip(_tr(handler, "tooltip.drill_pitch" if tapping else "tooltip.drill_feed"))
+    spin.setSuffix(" mm" if tapping else "")
 
 
 def _combo_value(combo):
@@ -581,7 +708,7 @@ def update_thread_relief_visibility(handler):
 
 
 def update_relief_op_visibility(handler):
-    """Reiter "Freistich" (19I-4): die tatsaechliche Bohrung gibt es nur bei Innengewinden; die berechnete Zeile zeigt
+    """Reiter "Freistich": die tatsaechliche Bohrung gibt es nur bei Innengewinden; die berechnete Zeile zeigt
     Form, Laenge, Grund und Tiefe, so wie `din76_feature` sie fuer die Eingaben liefert (nichts davon ist eine Eingabe)."""
     orientation = getattr(handler, "relief_orientation", None)
     internal = orientation is not None and is_internal_side(_combo_value(orientation), False)

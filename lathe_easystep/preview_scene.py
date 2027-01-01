@@ -68,7 +68,7 @@ class FrontViewScreenCircle:
 
 _WORKPIECE_TYPES = {OpType.CONTOUR, OpType.GROOVE, OpType.KEYWAY}
 _TOOL_PATH_TYPES = {OpType.FACE, OpType.THREAD, OpType.ABSPANEN}
-_AUXILIARY_ROLES = {"stock", "retract", "worklimit", "chuck_nogo", "contour_rough"}
+_AUXILIARY_ROLES = {"stock", "stock_full", "stock_partial", "retract", "worklimit", "chuck_nogo", "contour_rough"}
 
 
 def _roles(path: Iterable) -> set[str]:
@@ -177,6 +177,8 @@ def build_preview_draw_plan(
 
     special_styles = {
         "stock": "stock",
+        "stock_full": "stock_full",
+        "stock_partial": "stock_partial",
         "retract": "retract",
         "worklimit": "worklimit",
         "chuck_nogo": "chuck_nogo",
@@ -212,6 +214,25 @@ def build_preview_draw_plan(
     return plan
 
 
+def build_stock_section_plan(program, outer_fill_diameter: float = 0.0):
+    """Daten fuer die Stirnansicht bei nicht rotationssymmetrischem Rohteil - Querschnittspolygon (mm um die Spindelachse),
+    Rotationsdurchmesser, Vollmaterialdurchmesser, Beschriftung. Alles aus `stock_geometry`; `fill_diameter` ist der Durchmesser,
+    auf den der Querschnitt an dieser Z-Stelle schon abgedreht ist (None: unbearbeitet). Rund/Rohr/ungueltig: None."""
+    from .stock_geometry import SHAPE_RECTANGLE, from_normalized
+    stock = from_normalized(program or {})
+    if stock is None or stock.is_round:
+        return None
+    machined = outer_fill_diameter if 1e-6 < outer_fill_diameter < stock.d_rot - 1e-3 else None
+    if stock.shape == SHAPE_RECTANGLE:
+        label = ("runtime.preview.front_view.stock_rectangle", {"w": f"{stock.width:g}", "h": f"{stock.height:g}"})
+    else:
+        label = ("runtime.preview.front_view.stock_polygon_odd" if stock.edges % 2 else "runtime.preview.front_view.stock_polygon",
+                 {"n": stock.edges, "sw": f"{stock.across_flats:g}"})
+    label[1].update(d_rot=f"{stock.d_rot:.3f}", d_full=f"{stock.d_full:.3f}")
+    return {"polygon": stock.cross_section(), "d_rot": stock.d_rot, "d_full": stock.d_full, "fill_diameter": machined,
+            "label_key": label[0], "label_params": label[1]}
+
+
 def build_front_view_draw_plan(
     *,
     stock_od: float,
@@ -221,6 +242,7 @@ def build_front_view_draw_plan(
     outer_hits: list[float],
     inner_hits: list[float],
     active_diameters: list[float],
+    stock_full_diameter: float = 0.0,
 ) -> list[FrontViewCircle]:
     """Resolve the front view's circles (Rohteilkreise, Endkonturfuellung,
     sichtbare Durchmesserringe) and their semantic style without any Qt/
@@ -234,6 +256,8 @@ def build_front_view_draw_plan(
         plan.append(FrontViewCircle(stock_od, "stock_od"))
     if stock_id > 1e-6 and stock_id < stock_od:
         plan.append(FrontViewCircle(stock_id, "stock_id"))
+    if 1e-6 < stock_full_diameter < stock_od - 1e-6:           # Vollmaterialkreis (Inkreis) bei Rechteck/Vieleck
+        plan.append(FrontViewCircle(stock_full_diameter, "stock_full"))
     if outer_fill_diameter > 1e-6:
         plan.append(FrontViewCircle(outer_fill_diameter, "end_contour_fill", filled=True))
         if inner_fill_diameter > 1e-6 and inner_fill_diameter < outer_fill_diameter - 1e-6:
@@ -270,7 +294,7 @@ def build_front_view_screen_plan(
         )
         if circle.filled:
             phases["filled"].append(screen_circle)
-        elif circle.style_key in {"stock_od", "stock_id"}:
+        elif circle.style_key in {"stock_od", "stock_id", "stock_full"}:
             phases["stock"].append(screen_circle)
         else:
             phases["rings"].append(screen_circle)

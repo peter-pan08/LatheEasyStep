@@ -8,8 +8,6 @@ from typing import Dict, List, Optional, Tuple
 from .contour_features import _tessellate_arc, normalize_relief_mode, primitive_to_points
 from .numeric import finite_float, validate_finite_data
 from .contour_logic import build_contour_variants
-from .gcode_groove import generate_groove_gcode
-from .model import OpType, Operation
 from .radius_comp_check import (
     BASIS_GEOMETRY, BASIS_ROUNDING, KIND_ARC_TOO_SMALL, KIND_ENTRY, KIND_ENTRY_GOUGE, KIND_EXIT, KIND_EXIT_GOUGE, KIND_REVERSAL, KIND_SIDE,
     GEOMETRY_MARGIN_MM, RESERVE_REMAINING_MM, CompUnverifiable, _centre_offset, check_emitted_compensation, compensated_end_centre,
@@ -17,7 +15,18 @@ from .radius_comp_check import (
     exit_overcut_limit_mm, exit_overcut_mm)
 from .tool_geometry_gate import REASON_CONFLICT, gate_unverified
 from .tool_geometry import _normalized_wedge, edge_into_generated_surface, insert_wedge, motion_clear_of_wedge, wedge_clearance_violation, z_monotonic_front_to_back
-from .gcode_safety import _motion_state, activate_pending_css, append_tool_and_spindle, emit_approach, external_rear_reach, tool_rear_reach, get_safe_position, internal_entry, nose_compensation_command, validate_chuck_segment, suspend_css
+from .gcode_safety import (
+    _motion_state,
+    activate_pending_css,
+    append_tool_and_spindle,
+    emit_approach,
+    external_rear_reach,
+    tool_rear_reach,
+    internal_entry,
+    nose_compensation_command,
+    validate_chuck_segment,
+    suspend_css,
+)
 from .gcode_utils import (
     LocalizedValueError,
     Point,
@@ -122,7 +131,7 @@ def _resolve_roughing_stock_x(
         # weil kein Materialabstand zum Abtragen bekannt ist. Der zuletzt
         # gebohrte Durchmesser (siehe gcode_program.py) ist die naechst-
         # bessere reale Materialgrenze, wenn er kleiner als die Zielkontur ist.
-        # Integrationsaudit 2026-10-05: mit bekanntem Innen-Materialstand
+        # mit bekanntem Innen-Materialstand
         # (Bohrungen mit Spitze, Stufenbohrungen, vorherige Innen-Schnitte)
         # gilt dieser ueber den Z-Bereich der Kontur - nicht nur die letzte
         # Bohrung bzw. der kleinste Kontur-Ø. Nach Ø10 tief und Ø20 flach
@@ -201,7 +210,7 @@ def _emit_finish_primitives(
             x2, z2 = float(p2[0]), float(p2[1])
             cx, cz = float(c[0]), float(c[1])
             _ensure_linear_at(x1, z1)
-            # I ist in LinuxCNC/Fanuc-Lathe-Dialekten IMMER ein Radiuswert,
+            # I ist in LinuxCNC-Drehdialekten IMMER ein Radiuswert,
             # auch im Durchmessermodus (G7), in dem X/Z-Koordinaten selbst
             # Durchmesser sind. Die Kontur-Primitive speichern ihr Zentrum
             # aber konsistent im Durchmessermass (wie alle anderen X-Werte
@@ -223,8 +232,8 @@ def _reject_nose_outside_cutting_side(settings: Optional[Dict[str, object]], too
     der Schneidenkreis ganz auf der vom Material abgewandten Seite (aussen
     +X, innen -X) und auf der +Z-Seite des Steuerpunkts liegt - sonst reicht
     er um bis zu 2r ueber den programmierten Punkt hinaus ins Teil bzw. in
-    stehendes Material, auch bei Eilgang-Rueckzuegen (Sicherheitspruefung
-    2026-10-04). Lage und Radius aus der Werkzeugtabelle (Mittelpunkt wie
+    stehendes Material, auch bei Eilgang-Rueckzuegen (Sicherheitspruefung).
+    Lage und Radius aus der Werkzeugtabelle (Mittelpunkt wie
     LinuxCNC `latheorigin`); unbekannte Lage oder Radius 0: wie bisher."""
     from .jaw_limit import nose_center_offset, tool_nose
     radius, orientation = tool_nose(settings or {}, tool_num)
@@ -234,7 +243,7 @@ def _reject_nose_outside_cutting_side(settings: Optional[Dict[str, object]], too
     over_x = radius - offset_r if external else radius + offset_r   # Richtung Material
     over_z = radius - offset_z                                       # Richtung -Z (Vorschub)
     if max(over_x, over_z) > 1e-9:
-        # 19J: Werkzeugwahl des Bedieners - bestaetigungspflichtige Warnung (z. B. Aussen-Schneidenlage innen)
+        # Werkzeugwahl des Bedieners - bestaetigungspflichtige Warnung (z. B. Aussen-Schneidenlage innen)
         gate_unverified(settings, "message.abspanen.nose_outside_cutting_side", tool=tool_num,
                         skipped=("nose_cutting_side",), reason=REASON_CONFLICT, orientation=orientation,
                         radius=radius, over_x=over_x, over_z=over_z, needed=2 if external else 3)
@@ -379,7 +388,7 @@ def aligned_pass_levels(start: float, target: float, max_step: float, keys: List
 def compute_pass_x_levels(x_start: float, x_target: float, step: float, external: bool,
                           keys: Optional[List[float]] = None) -> List[Tuple[float, float]]:
     """Baender (x_hi, x_lo) im Durchmesser; `step` = Durchmesser-Zustellung.
-    Gleichmaessig aufgeteilt (2026-09-30), an `keys` (Zylinderdurchmesser)
+    Gleichmaessig aufgeteilt, an `keys` (Zylinderdurchmesser)
     ausgerichtet; kein Band groesser als `step`."""
     if step <= 0:
         return []
@@ -416,7 +425,7 @@ def resolve_retract_targets(cfg: RetractCfg, *, external: bool, current_x: float
 
 
 def get_retract_cfg(settings: Dict[str, object], side_idx: int) -> RetractCfg:
-    """Rueckzugsebenen des Programmkopfs fuer Abspanen (2026-10-05): XRA/ZRA
+    """Rueckzugsebenen des Programmkopfs fuer Abspanen: XRA/ZRA
     bzw. XRI/ZRI sind geometrische Ebenen - aufgeloest ueber
     `resolve_retract_plane` (absolut der Wert, inkrementell XA/XI/ZA + Wert),
     hier stets als absolute Koordinate. Damit liegen Anfahrt, Schnitt-
@@ -436,7 +445,7 @@ _SUB_MOVE_END = re.compile(r"^G[123] X(-?\d+\.\d{3}) Z(-?\d+\.\d{3})\b")
 
 
 def _merge_collinear_sub_lines(lines: List[str]) -> List[str]:
-    """19I-6: Zwei unmittelbar aufeinanderfolgende G1 eines Konturunterprogramms, die auf den AUSGEGEBENEN Koordinaten
+    """Zwei unmittelbar aufeinanderfolgende G1 eines Konturunterprogramms, die auf den AUSGEGEBENEN Koordinaten
     (3 Nachkommastellen, exakt in Tausendsteln gerechnet) auf einer Geraden in gleicher Richtung liegen, zu einer
     Strecke zusammenfassen. LinuxCNC G7X (interp_g7x.cc, straight_segment::intersect_end) schneidet benachbarte
     Strecken nach dem Aufmassversatz und bricht bei exakt paralleler Lage mit "Cannot intersect parallel lines" ab.
@@ -519,21 +528,12 @@ def contour_sub_from_primitives(primitives: List[Dict[str, object]], sub_num: in
 
 
 def _emit_segment_with_pauses(lines: List[str], start: Point, end: Point, feed: float, pause_enabled: bool, pause_distance: float, pause_duration: float):
-    # Spanbruch/Vorschub-Unterbrechung: SICHERHEITSFUND 2026-09-13 - die
-    # vorherige Ausgabe rief "o<step_line_pause> call [...]" auf, dessen
-    # Subroutine-Definition (`step_line_pause_sub_definition()`, inzwischen
-    # entfernt) NUR ein `G4 P[#7]` (Verweilzeit) enthielt - KEINE Bewegung.
-    # Die gesamte Strecke von `start` nach `end` wurde dadurch NIE
-    # tatsaechlich geschnitten, obwohl das Programm anschliessend so
-    # weiterlief, als sei das Material entfernt worden (realer Fund per
-    # rs274-Bewegungsspur bestaetigt: STRAIGHT_FEED nur fuer die kurze
-    # Einfahrt, dann DWELL, dann direkter Eilgang-Rueckzug). Alle
-    # bestehenden Tests pruefen nur die TEXTLICHEN Call-Parameter, nie die
-    # tatsaechliche Bewegung - das hat den Fehler seit Einfuehrung der
-    # Funktion (Commit e82d47c) unentdeckt gelassen. Jetzt: echte,
-    # explizite G1/G4-Folge statt einer Laufzeit-Subroutine, damit die
-    # gefahrene Strecke direkt aus dem G-Code ablesbar und von Hand
-    # nachvollziehbar bleibt (siehe LES-022 "robuste explizite Ausgabe").
+    # Spanbruch/Vorschub-Unterbrechung als echte, explizite G1/G4-Folge. Ein
+    # Aufruf einer Subroutine, die nur ein `G4 P[#7]` (Verweilzeit) enthaelt,
+    # fuehrt KEINE Bewegung aus: die Strecke von `start` nach `end` wuerde nie
+    # geschnitten, waehrend das Programm so weiterlaeuft, als sei das Material
+    # entfernt. Die explizite Ausgabe haelt die gefahrene Strecke direkt im
+    # G-Code ablesbar und von Hand nachvollziehbar.
     x0, z0 = start
     x1, z1 = end
     single_axis_segment = abs(x1 - x0) < 1e-9 or abs(z1 - z0) < 1e-9
@@ -678,7 +678,7 @@ def _pull_allowed(start: Point, chain: Optional[List[Point]], external: bool,
 
 
 def rough_turn_parallel_x(path: List[Point], external: bool, x_stock: float, x_target: float, step_x: float, safe_z: float, feed: float, allow_undercut: bool = False, pause_enabled: bool = False, pause_distance: float = 0.0, pause_duration: float = 0.5, retract_cfg: Optional[RetractCfg] = None, leadout_length: float = LEADOUT_LENGTH_DEFAULT, pause_state: Dict[str, object] | None = None, lang: str | None = None, undercut: bool = False, plunge_feed: Optional[float] = None, pull_wedge: Optional[Tuple[float, float]] = None, enclosed: bool = False, retract_stock_x: Optional[float] = None, axial_free=None, short=None, pull_unverified: bool = False) -> List[str]:
-    # enclosed/retract_stock_x (Vorraeumen beim Schlichten, 2026-10-01): der
+    # enclosed/retract_stock_x (Vorraeumen beim Schlichten): der
     # Bereich liegt ganz unter bereits geschruppter Kontur - jeder Schnitt
     # wird radial angefahren (nie axial von vorn), Rueckzug und Anfahrt in Z
     # ausserhalb des echten Rohteils (retract_stock_x) statt ueber x_stock,
@@ -700,7 +700,7 @@ def rough_turn_parallel_x(path: List[Point], external: bool, x_stock: float, x_t
     )
     if not already_safe:
         state = _motion_state(pause_state) if pause_state is not None else None
-        # Innenwerkzeug mit Kante hinter der Spitze (2026-10-08): radial in der
+        # Innenwerkzeug mit Kante hinter der Spitze: radial in der
         # freiesten bekannten Hoehe, dann axial (`internal_entry`).
         entered = (not external and pause_state is not None and start_rx is not None and start_rz is not None
                    and internal_entry(lines, pause_state, start_rx, start_rz, (state.x, state.z)))
@@ -709,7 +709,7 @@ def rough_turn_parallel_x(path: List[Point], external: bool, x_stock: float, x_t
                 lines.append(f"G0 Z{start_rz:.3f}")
             if start_rx is not None:
                 lines.append(f"G0 X{start_rx:.3f}")
-    # LES-022 (vierte Etappe): reale Endposition durch die Baender
+    # Reale Endposition durch die Baender
     # mitfuehren, statt sie dem Aufrufer unbekannt zu lassen. Startwert ist
     # (start_rx, start_rz) - dahin fuehrt entweder der obige Rueckzug
     # deterministisch hin, oder die Position war laut `already_safe`
@@ -727,7 +727,7 @@ def rough_turn_parallel_x(path: List[Point], external: bool, x_stock: float, x_t
     x_outer = (max(xs) if xs else x_stock) if not external else None
 
     def _enter(pass_lines: List[str], x_cut: float, z_entry: float, feed_to_entry: bool = True) -> None:
-        """Naechste Bahn anfahren (2026-10-08): geparkt SC vor dem Material
+        """Naechste Bahn anfahren: geparkt SC vor dem Material
         radial zustellen, sonst ueber die Rueckzugsebene; dann - wenn
         nachweislich frei - im Eilgang bis SC vor die Materialstirn statt im
         Vorschub ab der Rueckzugsebene. `feed_to_entry`: Vorschub bis zum
@@ -784,8 +784,7 @@ def rough_turn_parallel_x(path: List[Point], external: bool, x_stock: float, x_t
         # Ein schmales Fenster fand fuer die meisten Segmente keinen Treffer
         # ("no cut region") und wies eine lange, parallel zu X verlaufende
         # Wand (z. B. eine Bohrungswand) komplett EINEM einzelnen Pass zu,
-        # statt sie ueber mehrere Zustellungen zu verteilen (realer
-        # Bugreport: "keine wirkliche Abspanaufgabe generiert").
+        # statt sie ueber mehrere Zustellungen zu verteilen.
         if external:
             reach_lo = min_x if min_x is not None else x_cut
             reach_hi = x_cut
@@ -829,7 +828,7 @@ def rough_turn_parallel_x(path: List[Point], external: bool, x_stock: float, x_t
                 pull = (_pull_chain_back(path, za, x_cut, x_prev_level, external)
                         if pull_wedge is not None and z_dir < 0 and za >= path_front_z - 1e-6 else None)
                 if _pull_allowed((x_cut, za), pull, external, pull_wedge):
-                    # 2026-10-08: wie jede andere Bahn - von der Parkposition
+                    # wie jede andere Bahn - von der Parkposition
                     # radial zustellen bzw. im Eilgang bis SC vor das Material,
                     # danach der kurze Uebergang (sonst Vollrueckzug wie bisher).
                     _enter(pass_lines, x_cut, za)
@@ -905,7 +904,7 @@ def rough_turn_parallel_x(path: List[Point], external: bool, x_stock: float, x_t
             # Ziel-Z radial in die Bohrung zustellen. Ein diagonaler X/Z-G0
             # von der tiefen Bohrungsposition zur naechsten Zustellung kann
             # sonst durch Material laufen.
-            # LES-056 (2026-09-29, Materialmodell-Nachweis): aussen war das ein
+            # Aussen war das ein
             # einziger diagonaler Eilgang vom Rueckzugspunkt am Passende zur
             # naechsten, tieferen Ebene - er lief durch die Schicht, die dieser
             # Pass erst abtragen soll. Jetzt wie innen: erst Z, dann X.
@@ -913,7 +912,7 @@ def rough_turn_parallel_x(path: List[Point], external: bool, x_stock: float, x_t
             z_high = max(za, zb)
             z_entry, z_exit = (z_high, z_low) if z_dir < 0 else (z_low, z_high)
             _enter(pass_lines, x_cut, z_entry, feed_to_entry=False)
-            # Innen (2026-10-07): liegt der Zug-Ø in einer vorhandenen Oeffnung
+            # Innen: liegt der Zug-Ø in einer vorhandenen Oeffnung
             # (z. B. Bohrung oberhalb ihres Spitzenkegels), im Eilgang axial
             # bis 1 mm vor die Tiefe, ab der er nachweislich nicht mehr frei
             # ist, dann im Vorschub - statt den ganzen Weg im Vorschub durch die
@@ -930,7 +929,7 @@ def rough_turn_parallel_x(path: List[Point], external: bool, x_stock: float, x_t
                 last_z = z_entry
             _emit_segment_with_pauses(pass_lines, (x_cut, z_entry), (x_cut, z_exit), feed, pause_enabled, pause_distance, pause_duration)
             last_x, last_z = x_cut, z_exit
-            # Nachziehen (2026-09-30): am Zugende die Kontur hinauf bis zur
+            # Nachziehen: am Zugende die Kontur hinauf bis zur
             # vorigen Ebene, damit keine Stufe im Aufmass stehen bleibt - nur
             # mit bekanntem, passendem Schneidplatten-Keil.
             x_prev_level = x_hi if external else x_lo
@@ -957,7 +956,7 @@ def rough_turn_parallel_x(path: List[Point], external: bool, x_stock: float, x_t
                 # XRI ist die harte Freigrenze. Z wird zu Beginn des naechsten
                 # Passes ausschliesslich auf dieser freien X-Position bewegt.
                 # Liegt XRI nicht innerhalb des gerade geschnittenen Durchmessers
-                # (Ebenen im Bohrerspitzenkegel unter XRI, 2026-10-07), waere der
+                # (Ebenen im Bohrerspitzenkegel unter XRI), waere der
                 # Weg auf XRI nach aussen ins noch stehende Material - dann im
                 # eigenen Schnittkanal nach innen: auf die vorige Ebene (frei
                 # ueber die ganze Zuglaenge).
@@ -1042,7 +1041,7 @@ def _known_external_surface_max(settings: Optional[Dict[str, object]], z_range: 
 
 def face_material_cuts(settings: Optional[Dict[str, object]], start_x: float, start_z: float, end_x: float,
                        z_face: float) -> List[Tuple[Point, Point]]:
-    """Materialstand nach dem Planen (2026-10-05): der Plan-Datensatz gilt
+    """Materialstand nach dem Planen: der Plan-Datensatz gilt
     als Diagonale (start_x, start_z) -> (end_x, z_face) - fuer
     `known_material_x` ein Abtrag bis auf diese Linie ueber den ganzen
     Z-Bereich. Das stimmt nur, wo das bekannte Material vorher nicht ueber
@@ -1076,7 +1075,7 @@ def face_material_cuts(settings: Optional[Dict[str, object]], start_x: float, st
 
 
 def _facing_radial_rapid(settings: Optional[Dict[str, object]], external: bool, stock_x: float):
-    """Planschruppen, jedes Band (2026-10-05, Entscheidung Startabstand):
+    """Planschruppen, jedes Band (Entscheidung Startabstand):
     radial im Eilgang durch nachweislich freien Raum bis zum Sicherheits-
     abstand SC vor dem bekannten Material des Bandes, dann Vorschub. SC ist
     wie bei Einstich/Abstich ein radialer Abstand - in X (Durchmesser)
@@ -1108,7 +1107,7 @@ def _facing_radial_rapid(settings: Optional[Dict[str, object]], external: bool, 
 
 def _proven_free_column(settings: Optional[Dict[str, object]], external: bool, stock_x: float):
     """Pruefung "bei Durchmesser x ist Z-Bereich [z_lo, z_hi] nachweislich
-    frei" fuer Zustellungen im Eilgang (2026-10-05). Aussen: x liegt
+    frei" fuer Zustellungen im Eilgang. Aussen: x liegt
     ausserhalb des Rohteils (ueber stock_x = groesserer von XA und
     Konturdurchmesser). Innen: x liegt unter dem Durchmesser, den Rohteil (XI)
     und erfasste Strecken vorheriger Steps dort ueberall geoeffnet haben
@@ -1138,7 +1137,7 @@ def _stock_front_z(settings: Optional[Dict[str, object]], x_lo: float, x_hi: flo
 
 def _facing_path_from_stock_front(settings: Optional[Dict[str, object]], rough_path: List[Point], external: bool,
                                   start_x: float) -> List[Point]:
-    """Planschruppen (2026-10-05): die Baender beginnen an der tatsaechlichen
+    """Planschruppen: die Baender beginnen an der tatsaechlichen
     Materialstirn, nicht an der Vorderkante der Schruppkontur. Steht vor ihr
     noch Planaufmass (ZA bzw. Planebene hoeher als die Kontur plus Z-Aufmass),
     wird der Schruppweg dort bis zur Materialstirn verlaengert - auf dem
@@ -1162,7 +1161,7 @@ def _facing_path_from_stock_front(settings: Optional[Dict[str, object]], rough_p
 
 
 class _ExternalShortTransitions:
-    """Kurzer Uebergang zwischen zwei Aussen-Schruppbahnen (2026-10-07).
+    """Kurzer Uebergang zwischen zwei Aussen-Schruppbahnen.
 
     Statt nach jeder Bahn auf die Rueckzugsebenen XRA/ZRA: um den
     Sicherheitsabstand SC vom eben geschnittenen Material freistellen, im
@@ -1191,7 +1190,7 @@ class _ExternalShortTransitions:
         self._za_raw = za
         self.za = za if za is not None else 0.0
         self._prior: Dict[float, float] = {}
-        # Planebenen einmal je Step (Laufzeit 2026-10-07; dieselbe Bedingung wie
+        # Planebenen einmal je Step (dieselbe Bedingung wie
         # `_stock_front_z(settings, x, x)` - der Materialstand aendert sich
         # waehrend der Bahnen eines Steps nicht).
         self._planes = [(min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]))
@@ -1215,8 +1214,8 @@ class _ExternalShortTransitions:
         return min([self._za_raw] + [plane for lo, hi, plane in self._planes if lo - 1e-6 <= x and x <= hi + 1e-6])
 
     def _index(self, own: List[Tuple[Point, Point]]) -> Dict[int, List[Tuple[float, float, float, float, float, float]]]:
-        """Eigene Strecken mit Z-Ausdehnung nach Z-Faechern (Laufzeit
-        2026-10-07): jede Strecke steht - mit vorberechneten Grenzen
+        """Eigene Strecken mit Z-Ausdehnung nach Z-Faechern (Laufzeit):
+        jede Strecke steht - mit vorberechneten Grenzen
         min(z) - tol, max(z) + tol und dx, dz - in allen Faechern, die dieses
         Intervall beruehrt. Eine Abfrage bei z sieht damit jede Strecke, die
         die Bedingung erfuellen kann, und rechnet x0 + dx * (z - z0) / dz in
@@ -1275,7 +1274,7 @@ class _ExternalShortTransitions:
                    for i in range(n + 1))
 
     def park_after_longitudinal(self, end: Point, own: List[Tuple[Point, Point]]) -> Optional[Tuple[Point, Point]]:
-        """Laengs: schraeg von der Oberflaeche abheben (2026-10-08: Ø +2 x SC
+        """Laengs: schraeg von der Oberflaeche abheben (Ø +2 x SC
         und Z +SC, wie das Abheben unter 45 Grad der Abspanzyklen), sonst
         radial um 2 x SC; axial bis SC vor die Materialstirn ueber dem ganzen
         noch zu bearbeitenden Ø-Bereich. Jede Teilstrecke samt Keil geprueft."""
@@ -1292,7 +1291,7 @@ class _ExternalShortTransitions:
         return None
 
     def approach_z(self, x: float, z_from: float, z_entry: float, own: List[Tuple[Point, Point]]) -> Optional[float]:
-        """Erste Bahn (2026-10-08): im Eilgang bei Ø x bis SC vor die
+        """Erste Bahn: im Eilgang bei Ø x bis SC vor die
         Materialstirn (nicht unter den Bahnanfang), wenn nachweislich frei."""
         front = _stock_front_z(self.settings, min(self.x_floor, x), max(x, self.x_floor))
         if front is None:
@@ -1312,7 +1311,7 @@ class _ExternalShortTransitions:
         surface = _known_external_surface_max(self.settings, (z_back, end[1]), self.stock_x)
         park_x = float(start_x) if surface is None else surface + 2.0 * self.sc
         park = (float(f"{max(park_x, end[0]):.3f}"), lift_z)
-        # 2026-10-08: zuerst schraeg (Ø +2 x SC, Z +SC), sonst axial.
+        # zuerst schraeg (Ø +2 x SC, Z +SC), sonst axial.
         for lift in ((float(f"{min(end[0] + 2.0 * self.sc, park[0]):.3f}"), lift_z), (end[0], lift_z)):
             if self.path_free(end, lift, own) and self.path_free(lift, park, own):
                 return lift, park
@@ -1328,7 +1327,7 @@ def _short_transitions(settings: Optional[Dict[str, object]], external: bool, st
     if not external or sc <= 0.0 or float_or_none(settings.get("xa")) is None or not path:
         return None
     # Kante hinter der Spitze moeglich, aber ohne gueltiges I/J unbekannt
-    # (2026-10-09): das Keilmodell kennt die Kante nicht - die Querfahrt SC vor
+    # Das Keilmodell kennt die Kante nicht - die Querfahrt SC vor
     # der Stirn waere nur fuer die Spitze geprueft, eine flach steigende oder
     # abfallende Kante schneidet dabei die Stirn. Vollrueckzug wie bisher
     # (Querfahrt auf ZRA).
@@ -1339,7 +1338,7 @@ def _short_transitions(settings: Optional[Dict[str, object]], external: bool, st
 
 
 class _InternalShortTransitions:
-    """Kurzer Uebergang zwischen zwei Innen-Schruppbahnen (2026-10-08).
+    """Kurzer Uebergang zwischen zwei Innen-Schruppbahnen.
 
     Statt nach jeder Bahn auf XRI und ZRI: um SC von der eben geschnittenen
     Flaeche schraeg zur Achse und nach vorn abheben (sonst nur zur Achse bzw.
@@ -1479,7 +1478,7 @@ def _internal_short_transitions(settings: Optional[Dict[str, object]], tool_info
     return _InternalShortTransitions(settings, sc, insert_wedge(tool_info))
 
 
-# --- LinuxCNC-Abspanzyklen G71/G72 (2026-10-08) --------------------------------
+# --- LinuxCNC-Abspanzyklen G71/G72 --------------------------------
 #
 # Verhalten des installierten Interpreters (rs274, LinuxCNC 2.10.0~pre2):
 # - geschnitten wird in Profilrichtung; G71 stellt radial zu und schneidet
@@ -1531,7 +1530,7 @@ def _merge_collinear_lines(primitives: List[Dict[str, object]]) -> List[Dict[str
     return out
 
 
-# Radiale Mikrostufe in der G71/G72-Schruppkontur (2026-10-16, lokal mit rs274): LinuxCNC G7x versetzt das Profil um
+# Radiale Mikrostufe in der G71/G72-Schruppkontur (lokal mit rs274): LinuxCNC G7x versetzt das Profil um
 # das Aufmass D; ein radialer Absatz zwischen zwei axialen Geraden faellt dabei weg und die parallelen Nachbarn sind
 # nicht schneidbar ("G7X error: Cannot intersect parallel lines"). Gemessen bei D > 0: aussen bis 0,002 mm, innen bis
 # 0,001 mm radial (D = 0 und Zustellung ohne Einfluss). Ueberbrueckt wird bis 0,01 mm radial (4-fach ueber der
@@ -1680,12 +1679,12 @@ def _plan_roughing_cycle(kind: str, external: bool, primitives: List[Dict[str, o
         if lo < -1e-6 or hi > 90.0 + 1e-6 or wedge_clearance_violation(front_to_back, external, wedge) is not None:
             return None, "gcode.comment.fallback_cycle_tool"
     elif not external and tool_info is not None and tool_rear_reach(tool_info) is not None:
-        # Innen ohne gueltiges I/J (2026-10-09): erlaubt die Schneidenlage eine
+        # Innen ohne gueltiges I/J: erlaubt die Schneidenlage eine
         # Kante hinter der Spitze, sind die Zyklusbewegungen nicht nachweisbar
         # frei - ausgeschrieben (dort jede Strecke geprueft).
         return None, "gcode.comment.fallback_cycle_rear_edge_unknown"
     elif external:
-        # Ohne gueltiges I/J mit moeglicher Kante hinter der Spitze (2026-10-09):
+        # Ohne gueltiges I/J mit moeglicher Kante hinter der Spitze:
         # die Zustellungen des Zyklus bei SC vor der Stirn sind nicht
         # nachweisbar frei - ausgeschriebene Wege (Warnung).
         if external_rear_reach(tool_info) is not None:
@@ -1744,10 +1743,10 @@ def _plan_roughing_cycle(kind: str, external: bool, primitives: List[Dict[str, o
 
 
 def rough_turn_parallel_z(path: List[Point], external: bool, z_stock: float, z_target: float, step_z: float, safe_z: float, feed: float, start_x: float, allow_undercut: bool = False, pause_enabled: bool = False, pause_distance: float = 0.0, pause_duration: float = 0.5, leadout_length: float = LEADOUT_LENGTH_DEFAULT, retract_cfg: Optional[RetractCfg] = None, pause_state: Dict[str, object] | None = None, lang: str | None = None, undercut: bool = False, pull_wedge: Optional[Tuple[float, float]] = None, free_column=None, radial_rapid=None, short=None, pull_unverified: bool = False) -> List[str]:
-    # radial_rapid(z_lo, z_hi, x_jetzt, x_ziel) (2026-10-05): Ende eines
+    # radial_rapid(z_lo, z_hi, x_jetzt, x_ziel): Ende eines
     # radialen Eilgangs vor dem Planschnitt jedes Bandes (nachgewiesenes
     # Material im Band +/- 2 x SC) oder None - dann wie bisher im Vorschub.
-    # free_column(x, z_lo, z_hi) (2026-10-05): True, wenn bei Durchmesser x
+    # free_column(x, z_lo, z_hi): True, wenn bei Durchmesser x
     # der ganze Z-Bereich nachweislich frei ist - dann faehrt die axiale
     # Zustellung von der Rueckzugsebene auf das naechste Band im Eilgang
     # (bisher immer im Vorschub, mit fester Ebene je Band laenger).
@@ -1755,11 +1754,11 @@ def rough_turn_parallel_z(path: List[Point], external: bool, z_stock: float, z_t
     passes: List[Tuple[float, float]] = []
     if step_z <= 0:
         return []
-    # LES-056 (2026-09-29): Baender immer von vorn (z_stock = groesstes Z)
+    # Baender immer von vorn (z_stock = groesstes Z)
     # nach hinten. Der fruehere Innenzweig lief "while z < z_target" mit
     # z_stock > z_target und erzeugte innen nie ein einziges Band - das
     # Planschruppen innen brach deshalb immer mit "kein Schnitt" ab.
-    # 2026-09-30: gleichmaessig aufgeteilt, kein Band tiefer als step_z (axial).
+    # gleichmaessig aufgeteilt, kein Band tiefer als step_z (axial).
     prev = z_stock
     for level in (aligned_pass_levels(z_stock, z_target, step_z, _face_positions(path)) if z_stock > z_target + 1e-9 else []):
         passes.append((prev, level))
@@ -1771,7 +1770,7 @@ def rough_turn_parallel_z(path: List[Point], external: bool, z_stock: float, z_t
     if not passes:
         return lines
     cfg = retract_cfg or RetractCfg(None, None, True, True)
-    # Anfahr-Ø (2026-10-08): mit kurzen Uebergaengen 2 x SC ausserhalb des
+    # Anfahr-Ø: mit kurzen Uebergaengen 2 x SC ausserhalb des
     # Rohteils (aussen) bzw. innerhalb der nachgewiesenen Oeffnung (innen) -
     # die Zustellung auf das erste Band faehrt dann wie jede weitere im
     # Eilgang durch die nachweislich freie Saeule, nicht im Vorschub.
@@ -1787,7 +1786,7 @@ def rough_turn_parallel_z(path: List[Point], external: bool, z_stock: float, z_t
                                                                  (state.x, state.z)):
         lines.append(f"G0 Z{safe_z:.3f}")
         lines.append(f"G0 X{approach_x:.3f}")
-    # LES-022 (vierte Etappe): siehe Kommentar in rough_turn_parallel_x -
+    # Siehe Kommentar in rough_turn_parallel_x -
     # die beiden vorangehenden G0-Zeilen fuehren deterministisch immer auf
     # (approach_x, safe_z), unbedingt (kein already_safe-Kurzschluss hier).
     last_x, last_z = approach_x, safe_z
@@ -1807,7 +1806,7 @@ def rough_turn_parallel_z(path: List[Point], external: bool, z_stock: float, z_t
             lines.append(f"(Pass {pass_i}: no cut region in band Z[{band_lo:.3f},{band_hi:.3f}])")
             continue
         lines.append(f"(Pass {pass_i}: Z-band [{band_lo:.3f},{band_hi:.3f}])")
-        # Fund 2026-09-28: je Band darf die Planbewegung nur bis zum
+        # je Band darf die Planbewegung nur bis zum
         # GROESSTEN (aussen) bzw. kleinsten (innen) Konturdurchmesser des
         # ganzen Bandes gehen. Mit dem kleinsten Wert schnitt z. B. der erste
         # Pass bei Z-0,5 bis X0 durch die fertige Stirnseite, bei Kegeln
@@ -1821,12 +1820,12 @@ def rough_turn_parallel_z(path: List[Point], external: bool, z_stock: float, z_t
             if not allow_undercut and min_x is not None and max_x is not None:
                 if xb < min_x - 1e-6 or xa > max_x + 1e-6:
                     continue
-            # LES-056 (rs274-Nachweis 2026-09-28): steht das Werkzeug nach dem
+            # Steht das Werkzeug nach dem
             # Rueckzug noch innerhalb des Startdurchmessers (Rueckzugsebene
             # bzw. relativer Rueckzug einer von Hand gebauten RetractCfg dort),
             # fuhr die axiale Zustellung bei einer Schulter ins Teil - erst
             # radial auf den Startdurchmesser ausserhalb des Rohteils.
-            # Geparkt (2026-10-07): die Parkposition liegt nachweislich 2 x SC
+            # Geparkt: die Parkposition liegt nachweislich 2 x SC
             # ueber allem Material der restlichen Baender - kein Umweg ueber
             # den Startdurchmesser.
             if (not parked and last_x is not None
@@ -1834,7 +1833,7 @@ def rough_turn_parallel_z(path: List[Point], external: bool, z_stock: float, z_t
                 lines.append(f"G0 X{approach_x:.3f}")
                 last_x = approach_x
             # Zustellung im Eilgang, wenn die Saeule nachweislich frei ist
-            # (2026-10-08 auch das erste Band, sofern der Anfahr-Ø ausserhalb
+            # (auch das erste Band, sofern der Anfahr-Ø ausserhalb
             # des Materials liegt; geparkt: Strecke gegen Materialstand und
             # eigene Baender geprueft) - sonst im Vorschub wie bisher.
             column_free = (free_column is not None and last_x is not None and last_z is not None
@@ -1852,7 +1851,7 @@ def rough_turn_parallel_z(path: List[Point], external: bool, z_stock: float, z_t
             last_z = band_lo
             cut_target = band_target
             # Radialer Eilgang bis 2 x SC vor das im Band nachgewiesene
-            # Material - auch im ersten Band (2026-10-05): dessen Eintauchen
+            # Material - auch im ersten Band: dessen Eintauchen
             # bleibt am Startdurchmesser im Vorschub, der Startdurchmesser ist
             # aber der Rohteil-Ø bzw. der ueber den ganzen Step nachgewiesene
             # Ø; im Band selbst kann das Material naeher liegen.
@@ -1865,7 +1864,7 @@ def rough_turn_parallel_z(path: List[Point], external: bool, z_stock: float, z_t
             own_faces.append(((cut_target, band_lo), (cut_target, band_hi)))
             band_cut = True
             last_x, last_z = cut_target, band_lo
-            # Nachziehen (2026-09-30): die Kontur im Band nach vorn bis zur
+            # Nachziehen: die Kontur im Band nach vorn bis zur
             # Bandgrenze, damit keine Stufe im Aufmass bleibt - nur mit
             # bekanntem, passendem Schneidplatten-Keil.
             pull = _pull_chain_front(path, band_lo, cut_target, band_hi, external)
@@ -1889,7 +1888,7 @@ def rough_turn_parallel_z(path: List[Point], external: bool, z_stock: float, z_t
                 transition = (short.park_after_facing((last_x, last_z), approach_x, own_now, min(z_stock, z_target))
                               if external else short.park_after_facing((last_x, last_z), own_now, min(z_stock, z_target)))
             if transition is not None:
-                # Aussen (2026-10-07) und innen (2026-10-08): um SC von der
+                # Aussen und innen: um SC von der
                 # Planflaeche abheben (schraeg, sonst axial), radial vor das
                 # Material der restlichen Baender - statt diagonal auf die
                 # Rueckzugsebenen.
@@ -1978,7 +1977,7 @@ def _reject_roughing_undercut(path: List[Point], external: bool) -> None:
 
 
 def _undercut_valleys(path: List[Point], external: bool, tol: float = 1e-3) -> List[Dict[str, object]]:
-    """Einzelne Hinterschnitte (2026-10-01): Bereiche, in denen die Kontur von
+    """Einzelne Hinterschnitte: Bereiche, in denen die Kontur von
     vorn gesehen unter einen bereits erreichten Durchmesser zurueckgeht
     (aussen kleiner, innen groesser - wie `_roughing_undercut`). Je Bereich:
     Index des Randpunkts davor (vorn -> hinten), Wiedereintritt auf Randhoehe
@@ -2069,7 +2068,7 @@ def classify_roughing_undercuts(rough_contour_path: List[Point], finish_path: Li
                                 relief_full: bool, wedge: Optional[Tuple[float, float]],
                                 unverified_ok: bool = False
                                 ) -> Tuple[List[Point], List[Dict[str, object]]]:
-    """Hinterschnitte einzeln fuer das Schruppen bewerten (2026-10-01).
+    """Hinterschnitte einzeln fuer das Schruppen bewerten.
 
     Ziel ist die Fertigkontur ohne Freistiche bzw. mit ihnen ("Voll in
     Kontur"). Jeder Hinterschnitt des Ziels wird fuer sich gegen den Keil
@@ -2208,7 +2207,7 @@ def operation_machines_relief(params: Dict[str, object], contour_params: Dict[st
     schruppt bzw. was sein Schlicht-Anteil schlichtet - dieselben Ziele wie
     in der Erzeugung (roughed_/finished_target_for_operation). Der Freistich
     ist hergestellt, wenn eines davon dort tiefer liegt als die Kontur ohne
-    Freistich (2026-10-05: "Ignorieren", "Nur Schlichten" in einem reinen
+    Freistich ("Ignorieren", "Nur Schlichten" in einem reinen
     Schruppstep oder ein nicht erreichbarer "Voll in Kontur"-Freistich ohne
     Schlicht-Anteil stellen ihn nicht her)."""
     external = not is_internal_side(params.get("side", 0))
@@ -2285,7 +2284,7 @@ def _extreme_x(points: List[Point], valley: Dict[str, object], external: bool) -
 
 
 def _preclear_fit_key(found: Dict[str, float]) -> str:
-    """Seite der Kante (2026-10-07): vorn (Kante zur +Z-Seite, Kontur davor)
+    """Seite der Kante: vorn (Kante zur +Z-Seite, Kontur davor)
     braucht mindestens `needed`; hinten (Kante zur -Z-Seite) darf hoechstens
     `needed` haben - ein gemeinsamer Text "noetig/vorhanden" las sich dort,
     als waere die Bedingung erfuellt (z. B. noetig 116,9, vorhanden 117,5)."""
@@ -2295,7 +2294,7 @@ def _preclear_fit_key(found: Dict[str, float]) -> str:
 
 def _reject_tool_clearance(points: List[Point], external: bool, wedge: Tuple[float, float], tool_num: int,
                            settings: Optional[Dict[str, object]] = None) -> None:
-    """Bekannte Plattenkante gegen die Schlichtkontur - 19J: bestaetigungspflichtige Werkzeugwarnung."""
+    """Bekannte Plattenkante gegen die Schlichtkontur: bestaetigungspflichtige Werkzeugwarnung."""
     found = wedge_clearance_violation(points, external, wedge)
     if found is not None:
         key = ("message.abspanen.tool_clearance_front" if found["side"] == 0.0
@@ -2305,7 +2304,7 @@ def _reject_tool_clearance(points: List[Point], external: bool, wedge: Tuple[flo
 
 
 def _external_shadowed_finish_ends(path: List[Point]) -> Dict[str, Dict[str, float]]:
-    """LES-056: der Aussen-Schlicht-An-/Rueckzug laeuft normal axial von bzw.
+    """Der Aussen-Schlicht-An-/Rueckzug laeuft normal axial von bzw.
     nach vorn. Liegt Anfangs- oder Endpunkt der Schlichtkontur (in
     Fahrtrichtung) unter einem groesseren Durchmesser weiter vorn, ginge dieser
     Eilgang durch das Fertigteil (rs274-Nachweis). Ergebnis: "start"/"end" mit
@@ -2327,8 +2326,8 @@ def _reject_external_shadowed_finish_end(path: List[Point]) -> None:
         raise LocalizedValueError(f"message.abspanen.finish_{name}_shadowed", **info)
 
 
-# --- Vorraeumen beim Schlichten (2026-10-01) ---------------------------------
-# Befund realer Panel-Fall (M30 mit DIN-76-Freistich): der Schruppstep liess
+# --- Vorraeumen beim Schlichten ---------------------------------
+# Praxisfall (M30 mit DIN-76-Freistich): der Schruppstep liess
 # den Freistich stehen, der Schlichtschnitt fuhr ihn in voller Tiefe (2,5 mm
 # radial in einem Zug). Jetzt: Materialstand nach dem Schruppen aus den
 # tatsaechlich ausgegebenen Schruppbewegungen; wo die Schlichtkontur tiefer
@@ -2354,7 +2353,7 @@ def _motion_segments(lines: List[str], start: Optional[Point] = None, *,
     Eilgaenge fuehren nur die Position mit; G53 (Maschinenkoordinaten,
     Werkzeugwechsel) macht sie unbekannt. Subroutinen-Definitionen (Kontur
     fuer G71/G72) sind keine Bewegungen an dieser Stelle; Zyklen liefern keine
-    Einzelbewegungen - dafuer `_record_roughed_material`. G2/G3 (2026-10-05)
+    Einzelbewegungen - dafuer `_record_roughed_material`. G2/G3
     gehen als Polygon des wahren Bogens ein (dieselbe Zerlegung wie die
     Konturpunkte); bis dahin blieb die Position am Bogenanfang stehen und die
     naechste G1-Strecke begann dort - eine nie gefahrene Gerade."""
@@ -2402,7 +2401,7 @@ def _motion_segments(lines: List[str], start: Optional[Point] = None, *,
 
 def merge_material_cuts(cuts: List[Tuple[Point, Point]]) -> List[Tuple[Point, Point]]:
     """Abgeschlossene Materialstrecken ohne kuenstliche Segmentierung
-    (2026-10-07): der Materialstand ist eine Mengenaussage - eine durch
+: der Materialstand ist eine Mengenaussage - eine durch
     Spanbruch (G1-Stuecke mit G4 dazwischen, ohne Rueckzug) zerlegte Bahn
     raeumt dasselbe ab wie die durchgehende. Zusammengefasst werden nur zwei
     UNMITTELBAR aufeinanderfolgende Strecken, die exakt am selben Punkt
@@ -2484,7 +2483,7 @@ def _faces_away_from_z_plus(points: List[Point], external: bool) -> bool:
 
 
 def _allowance_path(path: List[Point], allow_x: float, allow_z: float, external: bool) -> List[Point]:
-    """Kontur plus Schlichtaufmass (Praxis-Audit 2026-10-04): das Material,
+    """Kontur plus Schlichtaufmass: das Material,
     das stehen bleibt, ist das Teil erweitert um das Aufmass-Rechteck
     (X-Aufmass radial nach aussen bzw. innen, Z-Aufmass nach beiden Seiten).
     Seine Grenze ist an jeder Stelle z der groesste (aussen) bzw. kleinste
@@ -2553,7 +2552,7 @@ def _verify_emitted_relief_compensation(emitted: List[str], start: Tuple[float, 
     Rueckzug; gerundete Koordinaten) mit `radius_comp_check` nachrechnen; sonst Sperre mit konkreter Meldung. Ist die
     Bahn nicht sicher lesbar, wird ebenfalls gesperrt - nie stillschweigend unkorrigiert. Rechenmodell, kein
     Interpreternachweis. `family`: Meldungsschluessel "relief_comp" (Innenfreistich) bzw. "internal_comp" (Innen-
-    schlichten ohne Freistich, seit 2026-10-15 dieselbe vollstaendige Pruefung)."""
+    schlichten ohne Freistich, dieselbe vollstaendige Pruefung)."""
     key = f"message.abspanen.{family}"
     try:
         # Abwahllaenge innen ohne Freistich: bestehende Regel (> 2r auf den ausgegebenen Werten), keine Zusatzmarge;
@@ -2595,7 +2594,7 @@ EDGE_DEVIATION_LIMIT_MM = 0.0005     # halbe Ausgabeaufloesung: darunter ist ein
 
 
 def _edge_adjustment_notes(lines: List[str], variants: Dict[str, object], internal: bool, lang) -> None:
-    """Kantenradien, die `build_contour_variants` nicht wie angegeben erzeugen konnte (2026-10-17): Segment zu kurz
+    """Kantenradien, die `build_contour_variants` nicht wie angegeben erzeugen konnte: Segment zu kurz
     (auch gemeinsam mit einer Nachbarkante) oder Bogen nach Ausgaberundung ungueltig (rs274 "Zero-radius arc").
     Materialseite aus der Umlaufrichtung des Fertigteils (aussen bis zur Achse, innen bis ueber die Kontur):
     - konvexe Kante (Radius bricht eine Werkstueckecke): kleinerer Radius bzw. scharfe Ecke laesst nur Restmaterial
@@ -2614,7 +2613,7 @@ def _edge_adjustment_notes(lines: List[str], variants: Dict[str, object], intern
         requested = float(item["requested"])
         applied = float(item["applied"])
         if item.get("kind") == "chamfer":
-            # Fase (2026-10-18): auf das Segment gekuerzt. Kante (konvex): Hinweis, es bleibt nur Material stehen.
+            # Fase: auf das Segment gekuerzt. Kante (konvex): Hinweis, es bleibt nur Material stehen.
             # Kehlfase (konkav): eine kuerzere Fase truege Material der Sollkontur ab - Sperre wie bei Kehlradien,
             # ausser die Aenderung bleibt unter der halben Ausgabeaufloesung.
             if requested - applied > EDGE_DEVIATION_LIMIT_MM and float(item["turn"]) * material_sign <= 0.0:
@@ -2659,7 +2658,7 @@ def _edge_adjustment_notes(lines: List[str], variants: Dict[str, object], intern
 def _reachable_fillets(lines: List[str], primitives: Sequence[Dict[str, object]], exit_line_index: Optional[int],
                        compensation_command: Optional[str], tool_info: Optional[Dict[str, object]],
                        lang: Optional[str], external: bool = False) -> List[Dict[str, object]]:
-    """Korrigierte Schlichtkontur (innen 2026-10-15, aussen 2026-10-16): konkave Boegen, die der Schneidenradius nicht
+    """Korrigierte Schlichtkontur (innen und aussen): konkave Boegen, die der Schneidenradius nicht
     ausarbeiten kann (R <= r), durch die erreichbare Ersatzkehle ersetzen (`reachable_concave_fillets`) und das
     Restmaterial im G-Code vermerken. Keine Kollision, kein Abbruch: das Werkzeug entfernt nichts von der Sollkontur.
     Ohne aktive Innenkorrektur unveraendert."""
@@ -2679,7 +2678,7 @@ def _reachable_fillets(lines: List[str], primitives: Sequence[Dict[str, object]]
 def _comp_entry_z(entry_x: float, entry_z: float, finish_points: Sequence[Point], radius: float,
                   compensation_command: str, extension: bool = False) -> float:
     """Steuerpunkt-Z des Eintritts (Anfahrt auf XRI, G41.1/G42.1, Gerade zum Konturanfang) einer korrigierten Innen-
-    Schlichtkontur (2026-10-15, Spiegelbild von `_comp_exit_cancel_z`). Lokaler Befund: rueckwaerts an einer Endwand
+    Schlichtkontur (Spiegelbild von `_comp_exit_cancel_z`). Lokaler Befund: rueckwaerts an einer Endwand
     lag der Mittelpunkt bei Q1/Q4/Q5/Q6/Q8 am Eintrittsstart auf bzw. hinter der Wand (bis 0,48 mm Ueberabtrag).
     Der bisherige Start bleibt, wenn der Kreis frei bleibt (`entry_overcut_mm`); sonst Z so, dass der Mittelpunkt in
     der Hoehe des korrigierten Konturanfangs (Anfang + r*Normale) bleibt: Z_Mittelpunkt - Versatz(Q). Ist auch das
@@ -2708,10 +2707,10 @@ def _comp_entry_z(entry_x: float, entry_z: float, finish_points: Sequence[Point]
 def _comp_exit_cancel_z(comp_lines: List[str], start: Tuple[float, float], retract_x: float, end_z: float,
                           cancel_z: float, radius: float) -> float:
     """Steuerpunkt-Z des Abwahlwegs (G40, danach G1 auf XRI) bei aktiver Radiuskorrektur einer Innen-Schlicht-
-    kontur (2026-10-15, Innenfreistich und jede andere korrigierte Innenkontur). Der bisherige Weg bleibt, wenn der
+    kontur (Innenfreistich und jede andere korrigierte Innenkontur). Der bisherige Weg bleibt, wenn der
     Schneidenkreis dabei nachweislich ausserhalb der Kontur und ihrer Verlaengerung bleibt (`exit_overcut_mm`). Sonst: Z so, dass der Mittelpunkt in der Hoehe bleibt, die er
     am Ende des letzten korrigierten Satzes hat (Z_Mittelpunkt - Versatz(Q)) - der Kreis faehrt dann parallel zur
-    Endwand im Abstand r ab, statt (Befund fg008: Q1, Steuerpunkt auf der End-Z) den Mittelpunkt um r hinter die
+    Endwand im Abstand r ab, statt (Fall Q1, Steuerpunkt auf der End-Z) den Mittelpunkt um r hinter die
     Wand zu legen. Ist auch das nicht frei, bleibt der bisherige Weg: die Endpruefung sperrt dann hart."""
     candidates = [cancel_z]
     try:
@@ -2733,7 +2732,7 @@ def _comp_exit_cancel_z(comp_lines: List[str], start: Tuple[float, float], retra
 def _internal_end_lead_out(finish_points: List[Point], end_x: float, end_z: float, retract_x: float,
                            settings: Optional[Dict[str, object]], stock_x: float, radius: float,
                            compensation_command: str) -> Optional[Tuple[float, float]]:
-    """Innen-Konturende (Praxis-Audit 2026-10-04): endet die korrigierte
+    """Innen-Konturende: endet die korrigierte
     Innenkontur mit Z-Ausdehnung, steht der Schneidenmittelpunkt am Ende auf
     der End-Z - der Kreis reicht r ueber das Konturende hinaus. Steht dort laut
     Materialstand (Rohr XI, Bohren, Innen-Schruppen/-Schlichten) noch Material
@@ -2784,7 +2783,7 @@ def _material_x_at(cuts: List[Tuple[Point, Point]], z: float, external: bool, st
 def known_material_x(settings: Optional[Dict[str, object]], z: float, external: bool,
                      stock_x: float) -> Optional[float]:
     """Materialoberflaeche bei z nach dem bekannten Materialstand dieser Seite
-    (Praxis-Audit 2026-10-02, F2/F3): Rohteil, abzueglich aller bisher
+: Rohteil, abzueglich aller bisher
     erfassten Strecken (Schruppen, Vorraeumen, Schlichten, Einstiche) beliebiger
     Konturen. Ausserhalb des Rohteils (Z) None - dort steht kein Material.
     Nichts gilt als entfernt, was nicht aus vorherigen Steps hervorgeht."""
@@ -2801,7 +2800,7 @@ def known_material_x(settings: Optional[Dict[str, object]], z: float, external: 
 def material_beyond_intervals(settings: Optional[Dict[str, object]], external: bool, stock_x: float,
                               threshold_x: float, z_from: float, z_to: float,
                               tol: float = 1e-3) -> List[Tuple[float, float]]:
-    """Exakt (ohne Abtastung, 2026-10-18): Z-Intervalle in [z_from, z_to], in denen der bekannte Materialstand
+    """Exakt (ohne Abtastung): Z-Intervalle in [z_from, z_to], in denen der bekannte Materialstand
     ausserhalb von `threshold_x` liegt - aussen Materialoberflaeche > threshold_x + 2*tol (Durchmesser), innen
     < threshold_x - 2*tol. Grundlage wie `known_material_x`: Oberflaeche = Rohmass, begrenzt durch jede Vorschub-
     strecke, die z ueberdeckt (stueckweise linear). Material liegt dort ausserhalb, wo keine Strecke innerhalb der
@@ -2851,7 +2850,7 @@ def material_beyond_intervals(settings: Optional[Dict[str, object]], external: b
 
 def material_profile_pieces(settings: Optional[Dict[str, object]], external: bool, stock_x: float,
                             z_from: float, z_to: float) -> List[Tuple[float, float, float, float]]:
-    """Exakt (2026-10-18, 18H): die Materialoberflaeche wie `known_material_x` in [z_from, z_to] als lineare Stuecke
+    """Exakt: die Materialoberflaeche wie `known_material_x` in [z_from, z_to] als lineare Stuecke
     (z0, x0, z1, x1), Z aufsteigend. Die Oberflaeche ist die Huelle (aussen kleinster, innen groesster Durchmesser)
     aus Rohmass und jeder Vorschubstrecke, die z ueberdeckt; zwischen allen Streckenenden und allen Schnittpunkten
     zweier Strecken ist dieselbe Strecke massgebend - die Stuecke sind deshalb exakt linear, nichts wird abgetastet.
@@ -2910,7 +2909,7 @@ def _known_cuts(settings: Dict[str, object], external: bool) -> List[Tuple[Point
 
 def _internal_free_depth(settings: Optional[Dict[str, object]], x: float, target_z: float) -> Optional[float]:
     """Tiefste Z-Lage (nicht tiefer als target_z), bis zu der der Durchmesser
-    x laut Materialstand von der Stirn aus nachweislich frei ist (2026-10-07).
+    x laut Materialstand von der Stirn aus nachweislich frei ist.
     None ohne bekannten Innen-Materialstand (dann wie bisher bis target_z);
     auf 0,001 nach vorn gerundet."""
     settings = settings or {}
@@ -2932,7 +2931,7 @@ def _internal_free_depth(settings: Optional[Dict[str, object]], x: float, target
 
 def proven_internal_rough_start_x(settings: Optional[Dict[str, object]], z_range: Tuple[float, float],
                                   stock_x: float) -> float:
-    """Innen-Schruppstart (2026-10-05): der kleinste Durchmesser, bis zu dem
+    """Innen-Schruppstart: der kleinste Durchmesser, bis zu dem
     der bekannte Materialstand (`known_material_x`) ueber den GANZEN Z-Bereich
     z_range nachweislich frei ist - nie kleiner als stock_x. Nur ein lokaler
     Startwert fuer die Schruppebenen; stock_x bleibt fuer alle Material- und
@@ -2994,7 +2993,7 @@ def _above_all(line: Tuple[Point, Point], limits: List[Tuple[Point, Point]], a: 
 
 def internal_contour_already_removed(settings: Optional[Dict[str, object]], contour: List[Point],
                                      tol: float = PRECLEAR_TOLERANCE) -> Optional[Dict[str, float]]:
-    """Fertigkontur innen bereits verletzt (2026-10-05)? Ein vorheriger Step
+    """Fertigkontur innen bereits verletzt? Ein vorheriger Step
     hat nachweislich (erfasste Strecken mit Z-Ausdehnung, wie
     `known_material_x`) bei einem Z innerhalb des Rohteils einen groesseren
     Durchmesser geoeffnet, als die Fertigkontur `contour` dort zulaesst.
@@ -3060,7 +3059,7 @@ def _segment_above(p0: Point, p1: Point, kind: str, limits: List[Tuple[Point, Po
         if not active:
             continue
         above = _above_all((p0, p1), active, a, b, tol)
-        # Keine Oeffnung (X0-Pruefluecke 2026-10-13): wo jede Grenze hoechstens
+        # Keine Oeffnung (Pruefung auf der Achse X0): wo jede Grenze hoechstens
         # tol betraegt, steht Vollmaterial bis zur Achse - auch ein Punkt auf
         # X0 liegt darin (Innenwerkzeug: Koerper zur Achse hin, siehe
         # `internal_motion_through_material`).
@@ -3076,8 +3075,8 @@ def _segment_above(p0: Point, p1: Point, kind: str, limits: List[Tuple[Point, Po
 def _axis_symmetric(moves: List[Tuple[str, Point, Point]]) -> List[Tuple[str, Point, Point]]:
     """Bewegungen als Abstand zur Achse (Durchmesser |X|): das Werkstueck ist
     rotationssymmetrisch, X-5 liegt so tief im Material wie X5. Eine Strecke
-    ueber die Achse wird dort geteilt (X0-Pruefluecke 2026-10-13: negatives X
-    galt bisher als unterhalb jeder Grenze und damit frei)."""
+    ueber die Achse wird dort geteilt (negatives X darf nicht als unterhalb
+    jeder Grenze und damit frei gelten)."""
     result: List[Tuple[str, Point, Point]] = []
     for kind, p0, p1 in moves:
         if p0[0] * p1[0] < 0.0:
@@ -3095,7 +3094,7 @@ def internal_motion_through_material(settings: Optional[Dict[str, object]], move
                                      tol: float = PRECLEAR_TOLERANCE,
                                      planned: Optional[List[Point]] = None) -> Optional[Dict[str, object]]:
     """Bewegungen eines Innen-Steps gegen Material und Fertigkontur
-    (2026-10-05, Anlass ZRI hinter dem Teil). Massgeblich sind die
+    (Anlass ZRI hinter dem Teil). Massgeblich sind die
     tatsaechlich ausgegebenen Bewegungen `moves` (`_motion_segments`), nicht
     die Koordinate der Rueckzugsebene:
     - frei ist, was das Rohteil (XI) und die erfassten Strecken der VORHERIGEN
@@ -3194,7 +3193,7 @@ def internal_motion_through_material(settings: Optional[Dict[str, object]], move
                 own_radial.append((p0, p1))
                 top = last_radial_z if last_radial_z is not None and last_radial_z > z0 + 1e-9 else plunge_top
                 if top is None:
-                    # Erstes Band ohne Eintauchen im Vorschub (2026-10-08: im
+                    # Erstes Band ohne Eintauchen im Vorschub (im
                     # Eilgang durch die nachweislich freie Saeule zugestellt):
                     # der radiale Schnitt raeumt das Band bis zur Materialstirn.
                     top = front
@@ -3408,7 +3407,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
 
     path = finish_path
     if side_idx != 0:
-        # Vorbearbeitung gegen die Fertigkontur (2026-10-05): Materialstand der
+        # Vorbearbeitung gegen die Fertigkontur: Materialstand der
         # VORHERIGEN Steps (dieser Step traegt erst unten ein) gegen die
         # Fertigkontur mit allen Freistichen - was dort bereits weiter
         # geoeffnet ist, laesst sich nicht mehr herstellen.
@@ -3418,7 +3417,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
             raise LocalizedValueError("message.abspanen.internal_contour_already_removed",
                                       **{key: round(value, 3) for key, value in removed_beyond.items()})
     stock_x = _resolve_roughing_stock_x(settings, rough_path, external=side_idx == 0)
-    # Innen-Schruppstart (2026-10-05): nachweislich leere innere Ebenen
+    # Innen-Schruppstart: nachweislich leere innere Ebenen
     # ueberspringen - nur fuer die Schruppbewegungen und die Anfahrdrehzahl;
     # stock_x bleibt Rohmass/Rueckfall aller Material- und Sicherheitsabfragen.
     # Z-Bereich wie geschruppt (Kontur plus Z-Aufmass); unten mit der
@@ -3433,12 +3432,12 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         spindle_mode=p.get("spindle_mode"), spindle_max_rpm=p.get("spindle_max_rpm"),
         cutting_speed=p.get("cutting_speed"), css_start_diameter=abs(rough_start_x),
     )
-    # Fund 2026-09-28: der Kuehlmittel-Parameter des Abspanen-Reiters wurde
+    # Der Kuehlmittel-Parameter des Abspanen-Reiters wurde
     # nie ausgegeben - der Step erbte M8/M9 vom vorherigen Step bzw. vom
     # Werkzeugwechsel. Wie bei allen anderen Operationstypen explizit setzen.
     emit_coolant(lines, p.get("coolant_mode", p.get("coolant", False)))
     lines.append(f"F{feed:.3f}")
-    # Bewegungspruefung innen (2026-10-05): ab hier die Bewegungen dieses
+    # Bewegungspruefung innen: ab hier die Bewegungen dieses
     # Steps, Startposition und Materialstand VOR dem Step.
     motion_start = len(lines)
     approach_moves = settings.pop("_approach_moves", None) or []   # Anfahrt nach M6 (gcode_program)
@@ -3446,10 +3445,9 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     motion_from = (_state.x, _state.z) if _state.x is not None and _state.z is not None else None
     prior_cuts = list(_known_cuts(settings, False)) if side_idx != 0 else []
     # Fertigkontur ohne Hinterschnitt, VOR der Aufmass-Verschiebung unten.
-    # Schlichtschnitt und Zyklus-Subroutine muessen darauf laufen; bis
-    # 2026-09-28 lief der Schlichtschnitt bei "Schruppen + Schlichten" mit
-    # Hinterschnitt-Modus "Ignorieren" (UI-Vorgabe) auf der verschobenen
-    # Schruppkontur und liess das Aufmass stehen.
+    # Schlichtschnitt und Zyklus-Subroutine muessen darauf laufen, nicht auf
+    # der verschobenen Schruppkontur - sonst bliebe bei "Schruppen + Schlichten"
+    # mit Hinterschnitt-Modus "Ignorieren" das Aufmass stehen.
     rough_contour_path = list(rough_path)
     tool_info = (settings.get("tools", {}) or {}).get(tool_num)
     undercut_mode = False
@@ -3460,7 +3458,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     rough_target = list(rough_contour_path)  # Kontur, auf die geschruppt wird
     if mode_idx in (0, 2):
         _reject_nose_outside_cutting_side(settings, tool_num, side_idx == 0)
-        # Schneidkante gegen die erzeugte Flaeche (2026-10-09): laengs liegt das
+        # Schneidkante gegen die erzeugte Flaeche: laengs liegt das
         # Werkstueck auf der -X-Seite (innen gespiegelt), plan auf der -Z-Seite.
         # Eine Kante dort schnitte unter die Flaeche bzw. der Koerper liefe dem
         # Schnitt voraus - kein Werkzeugweg, Ablehnung.
@@ -3480,7 +3478,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         elif (_roughing_undercut(rough_contour_path, side_idx == 0) is not None
               and not z_monotonic_front_to_back(rough_contour_path)):
             raise LocalizedValueError("message.abspanen.undercut_overhang")
-        # Hinterschnitte einzeln (2026-10-01): jeder Bereich wird fuer sich
+        # Hinterschnitte einzeln: jeder Bereich wird fuer sich
         # gegen den Keil geprueft. Erreichbare werden geschruppt, die anderen
         # ueberbrueckt (bleiben stehen, Meldung im Panel ueber
         # checks.validate_program_setup, die dieselbe Funktion aufruft) - ein
@@ -3513,18 +3511,15 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         # "ISO"-Fallback, siehe can_use_cycles unten) von der Fertigkontur
         # entfernt - GENAU wie der G71/G72-Zyklus fuer Aussenbearbeitung
         # ueber sein eigenes stock_x_adj bereits eine Reserve haelt (siehe
-        # G72-Zweig). Bis 2026-09-10 galt das nur fuer Innenbearbeitung
-        # (kleinere Bohrung, flacheres Ende); Aussenbearbeitung liess dabei
-        # explizite/"ISO"-Schruppdurchgaenge bis exakt auf das Fertigmass
-        # laufen (0.000mm statt des konfigurierten Aufmasses) - reproduziert
-        # und in gleicher Sitzung behoben, nachdem ein Vergleich Zyklus- vs.
-        # expliziter Ausgabe fuer dieselbe Kontur das aufgedeckt hat.
+        # G72-Zweig). Das gilt fuer Innen- (kleinere Bohrung, flacheres Ende) und
+        # Aussenbearbeitung; sonst liefen explizite/"ISO"-Schruppdurchgaenge bis
+        # exakt auf das Fertigmass (0.000mm statt des konfigurierten Aufmasses).
         rough_path = _allowance_path(rough_target, finish_allow_x, finish_allow_z, side_idx == 0)
         if side_idx != 0:
             _start_zs = [z for _, z in rough_path]
             rough_start_x = min(rough_start_x, proven_internal_rough_start_x(
                 settings, (min(_start_zs), max(_start_zs)), stock_x))
-    # Eintauchvorschub (2026-09-30): eigener Wert, nie aus dem Schruppvorschub
+    # Eintauchvorschub: eigener Wert, nie aus dem Schruppvorschub
     # abgeleitet. Alte Dateien bekommen beim Laden den bisher wirksamen Wert
     # (= Schruppvorschub, storage._migrate_v3_to_v4).
     # Nachziehen an der Kontur nur mit bekanntem Keil, der entlang der ganzen
@@ -3560,16 +3555,16 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     relief_comp_check = False
     comp_line_index: Optional[int] = None
     comp_start: Optional[Tuple[float, float]] = None
-    # Jede korrigierte Innen-Schlichtkontur (2026-10-15): Beginn der korrigierten Bahn fuer die Ausgabe wie geprueft
+    # Jede korrigierte Innen-Schlichtkontur: Beginn der korrigierten Bahn fuer die Ausgabe wie geprueft
     # (`as_emitted`), die Planung des Abwahlwegs (G40) und die vollstaendige Bahnpruefung; `comp_line_index` markiert
     # zusaetzlich den Innenfreistich (Meldungen `relief_comp_*`, sonst `internal_comp_*`).
     exit_line_index: Optional[int] = None
     entry_in_part = False
     if not external and feature_path and compensation_command and not nose_disabled:
         if mode_idx in (1, 2):
-            # Schlichten einer Innenkontur mit DIN-Freistich (2026-10-15): die Radiuskorrektur bleibt aktiv.
-            # Bis 2026-10-14 wurde sie hier pauschal abgeschaltet (Steuerpunkt auf der Sollkontur; LinuxCNC-
-            # Meldung "Straight feed in concave corner" in einem frueheren Fall). Lokale RS274-Laeufe zeigen:
+            # Schlichten einer Innenkontur mit DIN-Freistich: die Radiuskorrektur bleibt aktiv.
+            # Eine pauschale Abschaltung (Steuerpunkt auf der Sollkontur; LinuxCNC-Meldung
+            # "Straight feed in concave corner") ist nicht noetig: Laeufe im RS274-Interpreter zeigen:
             # konkave Innenkonturen scheitern nicht grundsaetzlich, sondern bei zu kleinen Konturboegen und
             # aufgebrauchten Anschlusssegmenten. Deshalb wird die Kontur unten geometrisch nachgerechnet
             # (`radius_comp_check`); nicht unterstuetzte Konturen werden mit konkreter Meldung gesperrt - es
@@ -3628,8 +3623,8 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     # Ein in die Kontur eingespleisster Freistich kehrt axial um und ist damit
     # fuer LinuxCNC G71/G72 nicht monoton. Explizites Move-based-Schruppen
     # verarbeitet diese Geometrie dagegen ohne einen ungueltigen Zyklus.
-    # Realer Bugreport 2026-09-10: das eigene Spanbruch-/Pausen-Feature
-    # (`pause_enabled`/`pause_distance`, ein an einen Siemens-Zyklus
+    # Das eigene Spanbruch-/Pausen-Feature
+    # (`pause_enabled`/`pause_distance`, ein an einen herstellerspezifischen Zyklus
     # angelehnter Vorschub-Unterbrecher, den LinuxCNC nicht kennt) wurde
     # bisher STILLSCHWEIGEND ignoriert, sobald die Kontur sonst
     # zyklustauglich war - G71/G72 gewann, ohne jede Pause auszugeben,
@@ -3637,7 +3632,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     # Nutzerhinweis: dieses Feature wird in der Praxis haeufig genutzt und
     # gilt ausschliesslich fuers Schruppen (nie Schlichten) - genau der
     # Fall, den `can_use_cycles` hier steuert.
-    # Realer Bugreport 2026-09-10 (D/I-Parametersemantik): der reale
+    # Der reale
     # LinuxCNC-G7x-Zyklus (Quelle interp_g7x.cc, Version 2.10.0~pre1,
     # empirisch per rs274-Trace bestaetigt) versteht D als "Final distance
     # to profile" (senkrechtes Aufmass, RADIUS-Einheiten) und I als
@@ -3646,7 +3641,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     # nicht als gueltige Adressbuchstaben akzeptiert ("Bad character 'u'
     # used", per rs274-Test verifiziert). Der Zyklus kann daher NUR EIN
     # einzelnes, isotropes (aequidistantes) Aufmass abbilden (`D`). Ob es die
-    # getrennten X-/Z-Aufmasse einhaelt, entscheidet seit 2026-10-08 der
+    # getrennten X-/Z-Aufmasse einhaelt, entscheidet der
     # Nachweis je Konturelement in `_plan_roughing_cycle`, nicht mehr die
     # Pauschalregel "Z <= X" (sie verglich ein Radius- mit einem
     # Durchmessermass und liess an Planflaechen zu wenig Z-Aufmass zu).
@@ -3660,7 +3655,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         and not undercut_mode
         and not rough_regions
     )
-    # Aufmass (2026-10-08): statt der bisherigen Pauschalregel Z <= X prueft
+    # Aufmass: statt der bisherigen Pauschalregel Z <= X prueft
     # `_plan_roughing_cycle` an jedem Element der Kontur, ob das aequidistante
     # D die angeforderten X-/Z-Aufmasse einhaelt (`_cycle_allowance_holds`).
     cycle_primitives = primitives
@@ -3703,7 +3698,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     # mode_idx == 1 (reiner Schlichtstep) darf NIE einen G71/G72-Schruppzyklus
     # erzeugen - ein separater Schruppstep (typischerweise mit eigenem
     # Werkzeug) hat das Material bereits abgetragen.
-    # Innen (2026-10-08, rs274 LinuxCNC 2.10.0~pre2): G71/G72 schruppen
+    # Innen (rs274 LinuxCNC 2.10.0~pre2): G71/G72 schruppen
     # innen gestuft wie aussen, wenn der Startpunkt in der nachgewiesenen
     # Bohrung liegt. Die fruehere Sperre beruhte auf einem Startpunkt
     # ausserhalb des Profils - dann faehrt der Zyklus nur den Profilgang.
@@ -3771,7 +3766,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         # ueber der Schruppkontur ist geraeumt (radiale An-/Abfahrt, s. u.).
         settings.setdefault("_roughed_contours", set()).add((str(contour_name), external))
     if mode_idx in (0, 2):
-        # LES-002: ein Schruppstep (oder der Schrupp-Anteil von "Schruppen +
+        # Ein Schruppstep (oder der Schrupp-Anteil von "Schruppen +
         # Schlichten"), der keinen einzigen echten Schnittbefehl erzeugt (egal
         # ob wegen fehlender Bearbeitungsrichtung, einer nicht zyklustauglichen
         # Kontur ohne Schnittbereich in jedem Band, oder aus anderen Gruenden),
@@ -3786,7 +3781,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
                 "abgebrochen. Bitte Bearbeitungsrichtung (Parallel X/Z), Kontur und "
                 "Aufmass fuer diesen Step pruefen."
             )
-        # LES-022: weder der G71/G72-Zyklus noch die Move-based Zustellungen
+        # Weder der G71/G72-Zyklus noch die Move-based Zustellungen
         # in rough_turn_parallel_x/z fuehren die reale Position laufend mit -
         # ein direkt anschliessender emit_approach()-Aufruf fuer den
         # Schlichtschritt (siehe unten) darf sich deshalb NICHT auf eine
@@ -3796,7 +3791,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         # direkt durch das gerade stehengebliebene Restmaterial ausloesen
         # (reproduziert: Aussen-Operation vor einer kombinierten Innen-
         # rough_finish-Bohrung mit Move-based Fallback).
-        # LES-022 (dritte Etappe): Ausnahme, wenn der kombinierte Zyklus
+        # Ausnahme, wenn der kombinierte Zyklus
         # bereits ein abschliessendes G70 emittiert hat (`cycle_finish_done`)
         # - per rs274 empirisch bestaetigt, dass G70 IMMER exakt am letzten
         # Punkt der referenzierten Kontur endet, unabhaengig von den X/Z-
@@ -3814,7 +3809,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
                 _motion_state(settings).clear()
             # else: der bewegungsbasierte Pfad (rough_turn_parallel_x/z) hat
             # seine tatsaechlich erreichte Endposition bereits selbst
-            # eingetragen (LES-022, vierte Etappe, 2026-09-13) - hier NICHT
+            # eingetragen - hier NICHT
             # erneut ueberschreiben.
     material_key = (str(contour_name), external) if contour_name else None
     own_record: Optional[Dict[str, object]] = None
@@ -3823,15 +3818,15 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         # fuer spaetere Schlichtsteps derselben Kontur): die tatsaechlich
         # ausgegebenen Vorschubstrecken dieses Steps (Schruppen; ein
         # separater Freistichdurchgang wird unten ergaenzt - er muss den
-        # Materialstand nach dem Schruppen bereits sehen, F3). G71/G72
+        # Materialstand nach dem Schruppen bereits sehen). G71/G72
         # schruppen bis auf ihr Profil plus D.
         cuts = _feed_segments(lines[roughing_section_start:])
         if strategy_code == "parallel_x" and cycle_plan is None and external:
-            # Ausgeschriebenes Planschruppen aussen (2026-10-18): die Zuege sind radial (ohne Z-Ausdehnung) und blieben
+            # Ausgeschriebenes Planschruppen aussen: die Zuege sind radial (ohne Z-Ausdehnung) und blieben
             # im Materialstand unsichtbar - dort galt weiter das Rohmass. Jeder Zug raeumt das Band bis zur vorigen
-            # Ebene. Innen bleibt es bei der konservativen Annahme (Folgestep faehrt ab der Bohrung an, 2026-10-05).
+            # Ebene. Innen bleibt es bei der konservativen Annahme (Folgestep faehrt ab der Bohrung an).
             cuts.extend(_radial_pass_bands(cuts, external, float_or_none((settings or {}).get("za"))))
-        # Zyklus (2026-10-08): die tatsaechliche Bahn des Profilgangs - das um
+        # Zyklus: die tatsaechliche Bahn des Profilgangs - das um
         # D aequidistant versetzte, verlaengerte Zyklusprofil (`_cycle_envelope`),
         # nicht mehr die Kontur um (X-Aufmass, D) verschoben: an Kegeln und
         # Radien laesst der Zyklus weniger stehen als die ausgeschriebene Bahn.
@@ -3861,7 +3856,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         )
     if own_record is not None and relief_tool_changed:
         own_record["cuts"] = merge_material_cuts(_feed_segments(lines[roughing_section_start:]) + cycle_envelope)
-    # LES-018: ein REINER Schlichtstep (eigene Operation, typischerweise eigenes
+    # Ein REINER Schlichtstep (eigene Operation, typischerweise eigenes
     # Werkzeug) darf den Kontur-Sub eines FRUEHEREN, separaten Schruppschritts
     # per G70 wiederverwenden, statt die Fertigkontur nochmal explizit als G1/
     # G2/G3-Liste auszugeben - aber NUR, wenn dieser exakte Sub (dieselbe
@@ -3879,7 +3874,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
     # Werkzeug vor einer Schulter. Ohne I/J unveraendert.
     finish_wedge = insert_wedge(tool_info)
     finish_check_points = rough_contour_path if relief_mode == "ignore" else finish_path
-    # Vorraeumen (2026-10-01): was das Schruppen nicht erreicht hat (Freistich
+    # Vorraeumen: was das Schruppen nicht erreicht hat (Freistich
     # bei "Ignorieren"/"Nur Schlichten", Hinterschnitt, den das
     # Schruppwerkzeug stehen liess ...), raeumt das Schlichtwerkzeug je
     # Bereich in begrenzten Zustellungen bis aufs Schlichtaufmass vor - nie
@@ -3979,7 +3974,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         activate_pending_css(lines, settings)
         lines.append(f"G70 Q{contour_sub_num} X{stock_x:.3f} Z{safe_z:.3f}")
         suspend_css(lines, settings)
-        # LES-022 (dritte Etappe): G70 endet nachweislich (rs274-Verifikation,
+        # G70 endet nachweislich (rs274-Verifikation,
         # siehe oben) exakt am letzten Punkt der referenzierten Kontur -
         # hier immer die eigene Fertigkontur dieses (reinen) Schlichtschritts.
         if settings is not None:
@@ -3993,15 +3988,15 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         if compensation_command and len(finish_points) >= 2 and finish_points[0][1] < finish_points[-1][1] - 1e-9:
             # Geschlichtet wird in Definitionsrichtung. Hinten -> vorn (+Z)
             # liegt das Werkstueck auf der anderen Seite des Weges: aussen
-            # G41.1, innen G42.1. Bis 2026-09-30 immer aussen G42.1/innen
-            # G41.1 - der Schneidenmittelpunkt lag dann 2r im Teil.
+            # G41.1, innen G42.1. Die umgekehrte Zuordnung (aussen G42.1/innen
+            # G41.1) legte den Schneidenmittelpunkt 2r ins Teil.
             swap = {"G41.1": "G42.1", "G42.1": "G41.1"}
             code, rest = compensation_command.split(" ", 1)
             compensation_command = f"{swap[code]} {rest}"
         shadowed = _external_shadowed_finish_ends(finish_points) if external else {}
         radial_x = None
         if shadowed:
-            # Hinterschnitt hinter groesserem Ø (2026-09-30): statt axial
+            # Hinterschnitt hinter groesserem Ø: statt axial
             # durchs Teil radial in der bereits geraeumten Spalte an- bzw.
             # abfahren, in Z nur ausserhalb des Rohteils. Nur mit Option,
             # passendem Keil (Schlichtkontur oben geprueft) und nachweislich
@@ -4025,7 +4020,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
             radial_x = resolve_retract_targets(cfg, external=True, current_x=stock_x, current_z=safe_z, safe_z=safe_z)[0]
             if radial_x is None:
                 raise LocalizedValueError("message.abspanen.undercut_needs_retract")
-        # F2 (Praxis-Audit 2026-10-02): steht hinter dem Konturende bzw. vor
+        # Steht hinter dem Konturende bzw. vor
         # dem Konturanfang (Fahrtrichtung) noch Material ueber dem
         # Konturdurchmesser - typisch Rohteil vor dem Abstich -, lief der
         # Schneidenkreis r in diese Stirn, der Rueckzug radial im Eilgang mit r
@@ -4074,7 +4069,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
             if entry_x is None:
                 raise ValueError("Innen-Schlichtanfahrt erfordert ein gueltiges XRI.")
             if compensation_command and not nose_disabled:
-                # Eintritt so legen, dass der Schneidenkreis nicht hinter die Kontur greift (2026-10-15)
+                # Eintritt so legen, dass der Schneidenkreis nicht hinter die Kontur greift
                 entry_z = _comp_entry_z(float(entry_x), entry_z, finish_points, nose_r, compensation_command,
                                         entry_in_part)
                 emitted_entry_x = float(f"{entry_x:.3f}")
@@ -4098,7 +4093,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
             validate_chuck_segment(settings, (entry_x, safe_z), (entry_x, entry_z))
             lines.append(f"G0 Z{entry_z:.3f}")
         elif not external:
-            # Innen (2026-10-07): auf XRI im Eilgang nur so tief, wie XRI laut
+            # Innen: auf XRI im Eilgang nur so tief, wie XRI laut
             # Materialstand (vorherige Steps, eigenes Schruppen) frei ist - z. B.
             # Z-Aufmass ueber einem Bohrerspitzenkegel; den Rest im Vorschub.
             free_z = _internal_free_depth(settings, entry_x, entry_z)
@@ -4111,7 +4106,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
             emit_approach(lines, entry_x, entry_z, settings)
         activate_pending_css(lines, settings)
         if compensation_command and not nose_disabled:
-            # Innen und - seit 2026-10-16 - aussen: Beginn der korrigierten Bahn fuer Ausgabe wie geprueft, Ersatzkehle,
+            # Innen und aussen: Beginn der korrigierten Bahn fuer Ausgabe wie geprueft, Ersatzkehle,
             # Planung der Abwahl und vollstaendige Bahnpruefung.
             exit_line_index = len(lines)
             comp_start = (float(f"{entry_x:.3f}"), float(f"{entry_z:.3f}"))
@@ -4119,7 +4114,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
                 # Aussen faehrt der Eintritt immer radial aus dem freien Raum ueber der Kontur an; Rohteil hinter einem
                 # Konturende unter dem Rohteil-Durchmesser begrenzen die erzeugten Anfahrelemente selbst (geprueft).
                 # Die Verlaengerung des ersten Elements rueckwaerts als Material (innen) waere hier Luft - z. B. die
-                # Anfahrt auf Rohteil-Ø rueckwaerts (2026-10-16, Scheintreffer "entry_gouge").
+                # Anfahrt auf Rohteil-Ø rueckwaerts (Scheintreffer "entry_gouge").
                 entry_in_part = False
             if relief_comp_check:
                 comp_line_index = len(lines)
@@ -4206,7 +4201,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
                 lines.append(f"G0 X{retract_x:.3f}")
             if abs(end_z - safe_z) > 1e-6:
                 lines.append(f"G0 Z{safe_z:.3f}")
-            # LES-022 (dritte Etappe): Innen-Schlichtrueckzug endet immer auf
+            # Innen-Schlichtrueckzug endet immer auf
             # XRI/safe_z (siehe obige Retract-Logik - X faehrt immer auf
             # retract_x, Z immer auf safe_z, unabhaengig davon, ob die
             # jeweilige Einzelbewegung als Nullbewegung uebersprungen wurde).
@@ -4224,18 +4219,18 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         else:
             # Korrektur vor dem Rueckzug abwaehlen: mit aktiver Korrektur
             # versetzte LinuxCNC den axialen Eilgang um r zur Werkstueckseite
-            # (Befund 2026-09-30: streifte eine vordere Kante auf Rohmass).
+            # (streifte eine vordere Kante auf Rohmass).
             if compensation_command and not nose_disabled:
                 # Die Abwahlbewegung zuerst radial nach aussen: der Schneiden-
                 # kreis liegt am Konturende tangential an; axial nach vorn
-                # streifte er eine Kante am Konturende (Befund 2026-09-30,
-                # rueckwaerts geschlichtete Kontur bis zur vorderen Kante).
+                # streifte er eine Kante am Konturende
+                # (rueckwaerts geschlichtete Kontur bis zur vorderen Kante).
                 exit_x = resolve_retract_targets(cfg, external=True, current_x=stock_x, current_z=safe_z, safe_z=safe_z)[0]
                 radial = exit_x is not None and prev_point is not None and exit_x > prev_point[0] + 1e-6
                 exit_z = float(f"{prev_point[1]:.3f}") if prev_point is not None else None
                 cancel_z = exit_z
                 if radial and exit_line_index is not None and comp_start is not None:
-                    # 2026-10-16 (lokal rs274 + Materialmodell): mit Q-Versatz dz <= 0 legte der Eilgang nach G40 den
+                    # mit Q-Versatz dz <= 0 legte der Eilgang nach G40 den
                     # Schneidenkreis hinter die Endstirn ins Rohteil (bis 1,27 mm) - Abwahl wie innen planen.
                     cancel_z = _comp_exit_cancel_z(lines[exit_line_index:], comp_start, float(f"{exit_x:.3f}"), exit_z,
                                                    exit_z, float(tool_info["radius_mm"]))
@@ -4245,7 +4240,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
                     prev_point = (exit_x, cancel_z)
             if not (prev_point is not None and abs(prev_point[1] - safe_z) <= 1e-6):
                 lines.append(f"G0 Z{safe_z:.3f}")
-            # LES-022 (dritte Etappe): Aussen-Schlichtrueckzug bewegt nur Z
+            # Aussen-Schlichtrueckzug bewegt nur Z
             # auf safe_z (siehe oben) - X bleibt auf dem letzten Konturpunkt.
             if settings is not None and prev_point is not None:
                 _motion_state(settings).record(prev_point[0], safe_z)
@@ -4254,20 +4249,20 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
                                             float(tool_info["radius_mm"]), compensation_command.split()[0],
                                             entry_extension=entry_in_part)
     elif exit_line_index is not None and comp_start is not None and external:
-        # Aussenschlichten mit Korrektur (2026-10-16): dieselbe vollstaendige Pruefung, Materialseite aussen (Werkzeug
+        # Aussenschlichten mit Korrektur: dieselbe vollstaendige Pruefung, Materialseite aussen (Werkzeug
         # von der Achse weg); lokal lehnte rs274 sonst 240 von 720 Programmen ab bzw. akzeptierte Ueberabtrag.
         _verify_emitted_relief_compensation(lines[exit_line_index:], comp_start, tool_num,
                                             float(tool_info["radius_mm"]), compensation_command.split()[0],
                                             family="external_comp", entry_extension=entry_in_part, internal=False,
                                             entry_air=1 if start_material is not None else 0)
     elif exit_line_index is not None and comp_start is not None:
-        # Innenschlichten ohne Freistich (2026-10-15): dieselbe vollstaendige Pruefung der ausgegebenen korrigierten
+        # Innenschlichten ohne Freistich: dieselbe vollstaendige Pruefung der ausgegebenen korrigierten
         # Bahn (Eintritt, Ecken, Boegen, Abwahl) - lokal lehnte rs274 sonst bei r=0,8 aufgebrauchte Segmente ab.
         _verify_emitted_relief_compensation(lines[exit_line_index:], comp_start, tool_num,
                                             float(tool_info["radius_mm"]), compensation_command.split()[0],
                                             family="internal_comp", entry_extension=entry_in_part)
     if mode_idx in (1, 2) and settings is not None and finish_check_points:
-        # Praxis-Audit 2026-10-02 (F6): auch der Schlicht-Anteil (Vorraeumen
+        # Auch der Schlicht-Anteil (Vorraeumen
         # und Schlichtschnitt) schreibt den Materialstand fort - ein weiterer
         # Schlichtstep derselben Kontur wurde sonst abgelehnt bzw. raeumte
         # bereits Geraeumtes erneut vor. Geschlichtet ist genau die
@@ -4275,7 +4270,7 @@ def generate_abspanen_gcode(p: Dict[str, object], path: List[Point], settings: D
         finish_cuts = _feed_segments(lines[roughing_section_start:])
         if any(line.startswith("G70 ") for line in lines[roughing_section_start:]):
             # G70 faehrt die Schlichtkontur im Unterprogramm - keine G1-Zeilen hier; ohne diese Strecken blieb das
-            # Schlichtaufmass im Materialstand stehen (2026-10-18, z. B. Ø30,2 statt Ø30,0 nach G71 + G70).
+            # Schlichtaufmass im Materialstand stehen (z. B. Ø30,2 statt Ø30,0 nach G71 + G70).
             finish_cuts = finish_cuts + list(zip(finish_check_points, finish_check_points[1:]))
         _record_roughed_material(
             settings, material_key if material_key is not None else ("", external, id(p)),

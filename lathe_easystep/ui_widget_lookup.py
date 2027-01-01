@@ -1,6 +1,6 @@
 """Widget-Bootstrapping: robuste Widget-Suche/-Auflösung fuer QtVCP-Embedding.
 
-Ausgelagert aus HandlerClass (LES-020). Reine Widget-Lookup-Mechanik ohne
+Ausgelagert aus HandlerClass. Reine Widget-Lookup-Mechanik ohne
 fachliche Logik - Registrierung bekannter Widgets, Resolver-Setup, tolerante
 Namensaufloesung mit Caching/Scoring und Polling-Fallback fuer verspaetet
 eingebettete Panels. Jede Funktion nimmt den Handler (self) als ersten
@@ -90,7 +90,6 @@ def register_known_widgets(self):
         "program_zri_absolute",
         "program_xt_absolute",
         "program_zt_absolute",
-        "program_s1",
         "program_s3",
         "face_mode",
         "face_edge_type",
@@ -221,7 +220,6 @@ def resolve_core_widgets_strict(self):
         ("program_zri_absolute", "program_zri_absolute", QtWidgets.QCheckBox),
         ("program_xt_absolute", "program_xt_absolute", QtWidgets.QCheckBox),
         ("program_zt_absolute", "program_zt_absolute", QtWidgets.QCheckBox),
-        ("program_s1", "program_s1", QtWidgets.QDoubleSpinBox),
         ("program_s3", "program_s3", QtWidgets.QDoubleSpinBox),
         ("label_prog_xi", "label_prog_xi", QtWidgets.QLabel),
         ("label_prog_w", "label_prog_w", QtWidgets.QLabel),
@@ -232,7 +230,6 @@ def resolve_core_widgets_strict(self):
         ("label_prog_xri", "label_prog_xri", QtWidgets.QLabel),
         ("label_prog_zra", "label_prog_zra", QtWidgets.QLabel),
         ("label_prog_zri", "label_prog_zri", QtWidgets.QLabel),
-        ("label_prog_s1", "label_prog_s1", QtWidgets.QLabel),
         ("label_prog_s3", "label_prog_s3", QtWidgets.QLabel),
         ("thread_standard", "thread_standard", QtWidgets.QComboBox),
         ("thread_orientation", "thread_orientation", QtWidgets.QComboBox),
@@ -812,7 +809,7 @@ def get_widget_by_name(self, name: str) -> QtWidgets.QWidget | None:
     """
 
     def _panel_scope_root() -> QtWidgets.QWidget | None:
-        # Perf (LES-027, 2026-09-14): get_widget_by_name() is called ~100x
+        # Perf: get_widget_by_name() is called ~100x
         # per setup_param_maps() pass (and ~28x more via ensure_advanced_widgets()
         # -> _ensure_row()), and this walk previously ran fresh EVERY time -
         # at each level up from tab_params it did TWO full recursive

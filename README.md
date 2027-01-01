@@ -1,12 +1,61 @@
 # LatheEasyStep
 
-Konversationelles Drehbank-Panel für LinuxCNC: Konturen und Bearbeitungen
-anlegen, Werkzeugwege in der Vorschau beurteilen und G-Code erzeugen. Ein
-Maschinenprofil macht die Grenzen der eigenen Maschine bekannt; LES prüft das
-erzeugte Programm gegen diese Grenzen.
+LatheEasyStep ist eine dialoggeführte CAM-Anwendung für CNC-Drehmaschinen unter
+LinuxCNC. Bearbeitungsprogramme werden schrittweise erstellt, geometrisch in der
+Vorschau dargestellt und als G-Code ausgegeben. Die Anwendung läuft bevorzugt
+standalone und kann alternativ als QtVCP-Panel in QtDragon-Lathe eingebettet
+werden. Ein Maschinenprofil macht die Grenzen der eigenen Maschine bekannt;
+LES prüft das erzeugte Programm gegen diese Grenzen.
 
-Aktuelle Version: 0.9.2. Die Änderungen stehen in `CHANGELOG.md`, den
-Kurzablauf zeigt `QUICK_REFERENCE.md`.
+Aktuelle Version: 0.9.3. Die Änderungen stehen in `CHANGELOG.md`, den
+Kurzablauf zeigt `QUICK_REFERENCE.md`, alle Bilder zeigt `SCREENSHOTS.md`.
+
+## Überblick
+
+LatheEasyStep entstand aus dem praktischen Bedarf nach einer modernen,
+dialoggeführten Programmerstellung für CNC-Drehmaschinen unter LinuxCNC: typische
+Drehbearbeitungen schrittweise erstellen, ohne manuelle G-Code-Programmierung
+und ohne den Umweg über eine umfangreiche externe CAD/CAM-Anwendung.
+Ursprünglich wurde es als eingebettetes QtVCP-Panel für QtDragon-Lathe entwickelt.
+
+Wegen des stark gewachsenen Funktionsumfangs wird LatheEasyStep künftig
+vorrangig als **eigenständige, dialoggeführte CAM-Anwendung** weiterentwickelt;
+der Standalone-Betrieb ist die bevorzugte Betriebsart. Die **Einbettung in
+QtDragon-Lathe bleibt ausdrücklich unterstützt** und muss funktional und sinnvoll
+bedienbar bleiben. Beide Betriebsarten teilen dieselbe Codebasis, denselben
+Funktionsumfang, dieselben Projektdateien und Bearbeitungsstrategien sowie die
+maschinenbezogene Programmerstellung und Grenzwertprüfung. LatheEasyStep ist eine
+CAM-Anwendung mit optionaler LinuxCNC-Integration und kein Ersatz für die
+Maschinensteuerung.
+
+[![Standalone-Hauptansicht mit Bearbeitungsplan, Werkstückvorschau und Formular](screenshots/de/01_main.png)](screenshots/de/01_main.png)
+
+**Standalone-Hauptansicht** – Vorschau oben links, Schrittliste des Bearbeitungsplans darunter, Formular des gewählten Schritts rechts
+
+Klick auf ein Bild öffnet die Originalauflösung.
+
+| | |
+| --- | --- |
+| [![Reiter Programm mit Rohteil, Nullpunkt und Rückzugsebenen](screenshots/de/10_program.png)](screenshots/de/10_program.png) | [![Maschinenprofil-Fenster mit Maschinen-, Benutzer- und wirksamen Werten](screenshots/de/07_machine-profile.png)](screenshots/de/07_machine-profile.png) |
+| **Programm** – globale Einstellungen: Zielmaschine, Nullpunkt, Rohteil, Rückzugs- und Sicherheitsebenen, Werkzeugwechselpunkt | **Maschinenprofil** – Grenzen der Zielmaschine aus der LinuxCNC-Konfiguration, eigene engere Werte, wirksame Werte |
+| [![Reiter Planen mit Rechteck-Rohteil und Werkzeugweg](screenshots/de/11_facing.png)](screenshots/de/11_facing.png) | [![Sechskant-Rohteil mit Längsschnitt und Stirnansicht](screenshots/de/06_polygon-stock.png)](screenshots/de/06_polygon-stock.png) |
+| **Planen** – Schruppen und Schlichten der Stirnfläche (hier an einem Rechteck-Rohteil 40 × 30) | **Vieleck-Rohteil** – Sechskant (Schlüsselweite 36) mit Längsschnitt und Stirnansicht |
+| [![Reiter Kontur mit Segmenttabelle, Radien und Fasen](screenshots/de/02_contour.png)](screenshots/de/02_contour.png) | [![Reiter Abspanen mit Schnittansicht und Stirnansicht](screenshots/de/03_stock-removal.png)](screenshots/de/03_stock-removal.png) |
+| **Kontur** – Segmenttabelle mit Radien und Fasen | **Abspanen** – Schruppen und Schlichten mit Schnittansicht und Stirnansicht |
+| [![Reiter Einstich mit Werkzeug, Einstichmaßen und Vorschau](screenshots/de/12_grooving.png)](screenshots/de/12_grooving.png) | [![Reiter Abstich mit Abstichparametern und Vorschau](screenshots/de/13_parting-off.png)](screenshots/de/13_parting-off.png) |
+| **Einstich** – Werkzeug, Lage, Einstichmaße, Zustellung und Spanbruch; der Einstich ist in der Vorschau markiert | **Abstich** – eigenständige Abstichbearbeitung mit reduziertem Vorschub vor dem Fertigmaß |
+| [![Reiter Gewinde mit Gewindeprofil M30 x 3,5 und Schnittwerten](screenshots/de/04_threading.png)](screenshots/de/04_threading.png) | [![Gewindeschritt weiter unten mit DIN-76-Freistich und Spindelmodus](screenshots/de/05_thread-relief-groove.png)](screenshots/de/05_thread-relief-groove.png) |
+| **Gewinde** – M30 × 3,5 (G76) mit Werkzeugwahl und Schnittwerten | **Gewinde mit Freistich** – Freistich nach DIN 76-1 im Gewindeschritt, Spindelmodus |
+| [![Reiter Freistich als eigener Schritt mit berechneter Form nach DIN 76-1](screenshots/de/15_relief-groove.png)](screenshots/de/15_relief-groove.png) | [![Reiter Bohren mit G73-Spanbruchbohren, Werkzeug und Vorschau](screenshots/de/14_drilling.png)](screenshots/de/14_drilling.png) |
+| **Freistich** – eigener Schritt: Form, Länge und Grund nach DIN 76-1 werden berechnet | **Bohren** – G73 Spanbruchbohren mit Werkzeug, Tiefe, Vorschub und Zustelltiefe |
+| [![Panel eingebettet im Reiter UTILS von QtDragon-Lathe](screenshots/de/08_embedded-panel.png)](screenshots/de/08_embedded-panel.png) | [![Erzeugter G-Code als Werkzeugweg in der Hauptansicht von QtDragon-Lathe](screenshots/de/09_embedded-toolpath.png)](screenshots/de/09_embedded-toolpath.png) |
+| **Eingebettet in QtDragon-Lathe** – dasselbe Panel im Reiter „UTILS“; Schrittliste links, Vorschau über dem Formular | **Werkzeugweg in QtDragon** – der erzeugte G-Code (markierter Entwurf) in der Hauptansicht von QtDragon-Lathe |
+
+Die Bilder sind echte, unveränderte Aufnahmen der laufenden Anwendung in einer
+isolierten Simulation (Bildschirm 1920 × 1080) und stehen zusammen mit der
+englischen Fassung in [SCREENSHOTS.md](SCREENSHOTS.md). Sie zeigen den Stand
+von Version 0.9.3. Die Vorschau zeigt Werkstück und geometrischen
+Bearbeitungsweg; sie ist keine vollständige G-Code-Simulation.
 
 ## Funktionsumfang
 
@@ -14,9 +63,15 @@ Kurzablauf zeigt `QUICK_REFERENCE.md`.
   Abspanen außen und innen (Schruppen, Schlichten, G71/G72 oder
   ausgeschrieben, Hinterschnitte), Gewinde (G76, außen und innen, rechts und
   links, metrisch und Trapez), Einstechen und Abstechen, Bohren (auch
-  Gewindebohren G84), eigener Schritt für DIN-76-1-Freistiche.
-- Vorschau mit Werkzeugweg, Schnittansicht, Raster und Fang; Werkzeugpiktogramme
-  aus der Werkzeugtabelle.
+  Gewindebohren G84 mit Ausgleichsfutter), eigener Reiter "Freistich" für
+  DIN-76-1-Freistiche.
+- Rohteilformen: Zylinder, Rohr (Außen- und Innendurchmesser), Rechteck/Vierkant
+  und regelmäßiges Vieleck ("N-Eck", z. B. Sechskant) mit Stirnansicht und
+  Längsschnitt. Die Herstellbarkeit wird gegen den jeweils aktuellen
+  Materialzustand geprüft (siehe "Rohteil").
+- Vorschau mit geometrischem Werkzeugweg, Schnittansicht, Raster und Fang;
+  Werkzeugpiktogramme aus der Werkzeugtabelle. Die Vorschau ist keine
+  vollständige G-Code-Simulation.
 - Programme (`.lse`) und Schritt-Vorlagen speichern und laden.
 - Maschinenprofil: Grenzen der Zielmaschine aus der LinuxCNC-Konfiguration lesen,
   eigene enger gefasste Arbeitsgrenzen setzen, Programme pro Maschine zuordnen.
@@ -26,9 +81,11 @@ Kurzablauf zeigt `QUICK_REFERENCE.md`.
   und Spanisch.
 
 Nicht enthalten: C-Achsen-Bearbeitungsstrategien, eine allgemeine
-Kollisionsprüfung von Halter, Bohrstange und Maschine und eine vollständige
-Simulation aller LinuxCNC-Bewegungen. Keilnut ist vorbereitet, erzeugt aber
-keinen G-Code.
+Kollisionsprüfung von Halter, Spannmitteln, Bohrstange und Maschine, eine
+vollständige Simulation aller LinuxCNC-Bewegungen und eine integrierte
+Darstellung des erzeugten G-Codes (Standalone). Die Keilnut-Bearbeitung ist
+vorbereitet, aber nicht verfügbar: der Reiter "Keilnut" ist ausgeblendet und es
+wird kein Keilnut-G-Code erzeugt.
 
 ## Entwicklung und Veröffentlichungen
 
@@ -46,8 +103,9 @@ Installation passenden PyQt5-/QtPy-Pakete. Für G71/G72 muss der installierte
 LinuxCNC-Interpreter diese Drehzyklen unterstützen. Die Maschinenkonfiguration
 muss die eigene Kinematik, Werkzeugtabelle und sicheren Verfahrgrenzen festlegen.
 
-Geprüft ist 0.9.2 mit LinuxCNC 2.10.0~pre2 (Entwicklungsstand vom Dezember
-2026, uspace-Build) im Interpreter und in der Simulation von QtDragon-Lathe.
+Geprüft ist 0.9.3 mit LinuxCNC 2.10.0~pre2 (Entwicklungsstände vom Dezember
+2026, uspace-Build; zuletzt `2:2.10.0~pre2+git20261228.1726.e919b4a5e6cc-1`) im
+Interpreter und in der Simulation (standalone und in QtDragon-Lathe).
 LinuxCNC 2.10 ist noch nicht veröffentlicht und ändert sich weiter; andere
 Versionen wurden nicht geprüft, frühere Versionen sind nicht zugesichert.
 Die Maschinenprofil-Funktionen nutzen nur Lesezugriffe auf INI, HAL-Dateien und
@@ -55,12 +113,31 @@ den LinuxCNC-Status. Es gibt keine zusätzlichen Python-Abhängigkeiten.
 
 1. Eine veröffentlichte Version unter **Releases** oder einen Versionstag
    dieses Repositorys auswählen und herunterladen.
-2. Den vollständigen Projektordner in die eigene LinuxCNC-Konfiguration
-   kopieren. `lathe_easystep/`, die Sprachdateien und alle UI-Dateien zusammen
-   mit `lathe_easystep.ui` und `lathe_easystep_handler.py` beibehalten.
-3. Das Panel mit dem tatsächlichen Installationspfad in QTVCP einbinden.
+2. Den vollständigen Projektordner an einen beliebigen Ort kopieren.
+   `lathe_easystep/`, die Sprachdateien und alle UI-Dateien zusammen mit
+   `lathe_easystep.ui` und `lathe_easystep_handler.py` beibehalten. Für den
+   Standalone-Betrieb muss der Ordner nicht in einem LinuxCNC-
+   Konfigurationsordner liegen (ein Start aus einem Ordner außerhalb wurde
+   geprüft); LinuxCNC mit QTVCP muss auf dem Rechner installiert sein. Für die
+   Einbettung in QtDragon-Lathe liegt er üblicherweise in der Konfiguration der
+   Maschine (z. B. unter `macros/`).
+3. **Standalone starten** (bevorzugte Betriebsart) im Installationsordner:
 
-Beispiel für einen eingebetteten Tab (Pfad und Zielcontainer anpassen):
+```sh
+qtvcp -c easystep -u ./lathe_easystep_handler.py ./lathe_easystep.ui
+```
+
+   Standalone braucht keine laufende Maschinensteuerung. Beim ersten Start wählen
+   Sie im Maschinenprofil-Fenster die Zielmaschine (eine LinuxCNC-Konfiguration
+   ist nur zum Einlesen der Grenzen nötig). Die Werkzeugtabelle wird nur
+   automatisch geladen, wenn sie sich ermitteln lässt (Tabelle der laufenden
+   Maschinen-INI, sonst `tool.tbl` im Konfigurationsordner, in dem das Panel
+   installiert ist); liegt das Panel außerhalb einer Konfiguration, laden Sie die
+   Werkzeugtabelle Ihrer Maschine einmal über "Laden..." - die Auswahl wird
+   gemerkt. Die Tabelle wird nur gelesen, nie verändert.
+4. **Optional: in QtDragon-Lathe einbetten.** Das Panel mit dem tatsächlichen
+   Installationspfad in QTVCP einbinden. Beispiel für einen eingebetteten Tab
+   (Pfad und Zielcontainer anpassen):
 
 ```ini
 EMBED_TAB_NAME=LatheEasyStep
@@ -68,16 +145,36 @@ EMBED_TAB_COMMAND=qtvcp -x {XID} -c easystep /PFAD/ZU/LatheEasyStep/lathe_easyst
 EMBED_TAB_LOCATION=tabWidget_utilities
 ```
 
-Standalone im Installationsordner starten:
+   Jeder QtVCP-Prozess mit dieser INI erzeugt das Panel, auch ein zusätzliches
+   Bedienfeld, das die HAL-Datei der Maschine per `loadusr qtvcp ...` startet.
+   Eine Startsperre sorgt dafür, dass sich das Maschinenprofil-Fenster beim
+   Start nur in einem dieser Prozesse öffnet; die anderen laden das Profil ohne
+   Dialog. Die Sperre ist keine Aufforderung, zusätzliche Prozesse zu starten:
+   Vermeiden Sie überflüssige zweite QtVCP-Prozesse mit derselben INI; jeder
+   erzeugt eine weitere Panel-Instanz.
 
-```sh
-qtvcp -c easystep -u ./lathe_easystep_handler.py ./lathe_easystep.ui
-```
+### Fenster und Layout
+
+- Standalone passt sich die Aufteilung der Fenstergröße an: In breiten Fenstern
+  (ab etwa 1500 Pixel) stehen links oben Werkstück- und Schnittvorschau, darunter
+  die Schrittliste, rechts das Formular des gewählten Schritts. In schmaleren
+  Fenstern und eingebettet steht die Schrittliste links, rechts Vorschau über
+  Formular. Eine gespeicherte oder beim ersten Start gewählte Fenstergröße wird
+  nie kleiner als 640 x 480 Pixel gesetzt; als kleinste Standalone-Größe ist
+  1024 x 768 geprüft, kleinere Fenster sind nicht zugesichert. Eingebettet ist
+  etwa 640 x 350 Pixel bedienbar (mit Scrollbereichen).
+- Alle Trenner lassen sich mit der Maus verschieben. Fenstergröße, Position und
+  Trennerstellung werden je Betriebsart gespeichert und bei einer kleineren
+  Bildschirmauflösung automatisch auf den Bildschirm begrenzt.
+- Das Mausrad ändert keine Eingabefelder, solange sie nicht fokussiert sind; es
+  scrollt dann das Formular. Die Vorschau zoomt weiterhin mit dem Mausrad.
+- Geprüft wurden 1024 x 768, 1280 x 800, 1366 x 768, 1920 x 1080 und 2560 x 1440.
 
 Deutsch, Englisch und Spanisch werden über die mitgelieferten Sprachdateien
 unterstützt. Die Oberfläche umfasst Programm, Planen, Kontur, Abspanen,
-Gewinde, Einstich/Abstich und Bohren sowie Werkzeugweg- und Schnittansicht. Der
-Reiter Keilnut ist vorbereitet, erzeugt aber noch keinen G-Code.
+Gewinde, Freistich, Einstich/Abstich und Bohren sowie Werkzeugweg- und
+Schnittansicht. Der Reiter Keilnut ist vorbereitet, aber ausgeblendet und nicht
+verfügbar.
 
 ### Update von einer früheren Version
 
@@ -87,7 +184,17 @@ Reiter Keilnut ist vorbereitet, erzeugt aber noch keinen G-Code.
   öffnen; ältere Projektformate werden beim Laden schrittweise umgestellt. Ab 0.9.2 gespeicherte Projekte verwenden das Projektformat 7 und
   können von 0.9.1 und älter nicht mehr geöffnet werden - wichtige Projekte
   vorher sichern. Die Umstellung geschieht beim Laden im Speicher; eine alte
-  Datei ändert sich erst beim Speichern.
+  Datei ändert sich erst beim Speichern. Version 0.9.3 bleibt beim
+  Projektformat 7: mit 0.9.2 gespeicherte Projekte lassen sich unverändert
+  öffnen. Projekte mit Rechteck- oder Vieleck-Rohteil gehören zu 0.9.3; 0.9.2
+  kennt diese Rohteilformen nicht, bearbeiten Sie solche Projekte nur mit 0.9.3
+  oder neuer.
+- Seit 0.9.2 entfallen: das wirkungslose Feld "max. Drehzahl S1" (die Drehzahl
+  begrenzen Schrittdrehzahl, G96-Maximum und Maschinenprofil; ein alter Wert in
+  einem Projekt bleibt unbeachtet erhalten) und der Reiter "Keilnut" (ausgeblendet,
+  siehe dort). Das Werkstück-Koordinatensystem G55 bis G59.3 wird jetzt ausgegeben
+  wie gewählt; zuvor wurde stets G54 ausgegeben. Erzeugen Sie Programme, die ein
+  anderes Koordinatensystem als G54 verwenden, nach dem Update neu.
 - Beim ersten Start öffnet sich das Maschinenprofil-Fenster (siehe "Maschinenprofil").
   Ältere Projekte erhalten keine Maschinenzuordnung; sie können Sie über das
   Fenster bewusst zuordnen. Ohne bekannte Grenzen entstehen Programme als Entwurf.
@@ -140,7 +247,7 @@ Hier werden die globalen Programmeinstellungen festgelegt:
   unter `XRI` gespant wird: Beim Abspanen können einzelne Schruppebenen im noch
   stehenden Material (z. B. im Bohrerspitzenkegel) unter `XRI` liegen; Eilgänge
   laufen dort nur durch nachweislich freien Raum (siehe Reiter "Abspanen")
-- Rohteilgeometrie
+- Rohteilgeometrie (siehe "Rohteil")
 - Nullpunkt und Bezug
 - maximale Drehzahlen
 - Werkzeugdatenbank
@@ -176,6 +283,42 @@ Hier werden die globalen Programmeinstellungen festgelegt:
   G-Code-Erzeugung); vor der Endpositionierung wird immer zuerst der
   vorhandene sichere Bearbeitungsrückzug angefahren, nie eine direkte
   Bewegung aus dem Werkstück heraus
+
+### Rohteil
+
+Die Rohteilform wählen Sie im Reiter "Programm":
+
+- **Zylinder** (Rundmaterial): Außendurchmesser `XA`.
+- **Rohr:** Außendurchmesser `XA` und Innendurchmesser `XI`.
+- **Rechteck/Vierkant:** Breite und Höhe.
+- **N-Eck** (regelmäßiges Vieleck, z. B. Sechskant): Kantenzahl (3 bis 99) und
+  Schlüsselweite; bei ungerader Kantenzahl ist das Maß der Inkreisdurchmesser.
+
+Für Rechteck und Vieleck rechnet LES mit zwei Durchmessern, die das Formular
+anzeigt: dem **Rotationsdurchmesser** (Hüllkreis - bis dorthin kann bei laufender
+Spindel Material stehen; Anfahrten, Rückzüge, Eilgänge, Werkzeugwechsel und
+Verfahrgrenzen rechnen damit) und dem **Vollmaterialdurchmesser** (Inkreis - nur
+bis dorthin ist der Umfang vollständig vorhanden). Ein Umfangsschnitt auf einen
+Durchmesser verkleinert die Hülle nur in seinem Z-Bereich; unbearbeitete
+Abschnitte behalten die ursprüngliche Hülle. Schlichtende Mantelflächen und
+Außengewinde im Bereich zwischen Vollmaterial- und Rotationsdurchmesser werden
+abgelehnt, weil der Querschnitt dort nicht vollständig rund wäre. Wo unrunder
+Querschnitt geschnitten wird, weist der NC-Kopf auf den unterbrochenen Schnitt
+hin; LES schlägt dafür keine Schnittwerte vor und ändert keine.
+
+Die Herstellbarkeit wird gegen den **aktuellen Materialzustand** geprüft, nicht
+nur gegen das Ausgangsrohteil: Bohrungen, Inneneinstiche und Innenkonturen
+(verbleibender Wandring, seitlicher Durchbruch), Außenbearbeitung nach einer
+Bohrung, Außeneinstiche, Abstich, Außen- und Innengewinde sowie Planen. Die
+Meldungen sind nach Schwere gestuft (Sperre, Warnung, Hinweis, Information);
+eine Mindestwandstärke gibt es nicht, und die Wandstärke-Angabe ist rein
+geometrisch, keine Festigkeitsaussage. Das Rohteil wird als zentrisch mit über
+die Länge konstantem Querschnitt angenommen; die Lage eines Vierkants oder
+Vielecks zur Spindel (C-Achse) wird nicht berücksichtigt. Ungültige oder
+unvollständige Maße werden abgelehnt und nie als Rundmaterial gewertet. Die
+Vorschau zeigt Längsschnitt mit Hülle, Vollmaterialgrenze und Teilmaterialband
+sowie die Stirnansicht; sie zeigt den Ausgangsquerschnitt, keine Simulation des
+Abtrags.
 
 ## Maschinenprofil (Zielmaschine)
 
@@ -850,20 +993,34 @@ Der Groove-/Abstich-Zyklus wird generatorseitig jetzt so ausgegeben, dass LinuxC
 Der Bohr-Reiter ist bewusst einfach gehalten:
 
 - Werkzeug auswählen
-- normal bohren
-- Spanbruch
-- Spanbruch mit Rückzug
+- Bohren (G81), Bohren mit Verweilzeit (G82)
+- Tieflochbohren mit vollem Rückzug (G83)
+- Spanbruchbohren mit teilweisem Rückzug (G73)
+- Gewindebohren (G84, Voraussetzungen siehe unten)
+
+**Gewindebohren (G84).** LES gibt den LinuxCNC-Zyklus G84 mit Vorschub pro
+Umdrehung aus; im Feld "Gewindesteigung" steht die Steigung des Gewindes. Der
+Zyklus läuft **ohne Spindelsynchronisation** (kein starres Gewindebohren, kein
+G33.1): Die Steigung wird nur über den Vorschub vorgegeben, die Spindel kehrt am
+Grund die Drehrichtung um. Dafür ist ein Gewindebohrer-Futter mit
+Längenausgleich erforderlich. Die Tiefe ist das Ende des Gewindebohrers; ist der
+Materialstand bekannt, muss vorher ein Kernloch bis über diese Tiefe hinaus
+gebohrt sein (der richtige Kernloch-Durchmesser wird nicht geprüft). Ob
+Drehrichtungsumkehr und Vorschub zu Ihrer Spindel passen, muss an der Maschine
+geprüft werden.
 
 ## Reiter "Keilnut"
 
-Der Reiter Keilnut ist als Eingabeoberfläche vorbereitet; die G-Code-Erzeugung
-für die Keilnutbearbeitung ist **noch nicht umgesetzt**. Es gibt weder
-Keilnutstoßen noch Keilnuträumen noch eine andere Bearbeitungsstrategie, und
-C-Achsen-Bearbeitung wird nicht unterstützt. Ein Keilnut-Schritt wird bei der
-Erzeugung mit einer Meldung abgelehnt; die Step-Liste kennzeichnet ihn mit
+Die Keilnut-Bearbeitung ist vorbereitet, aber **derzeit nicht verfügbar**: Der
+Reiter ist ausgeblendet, ein neuer Keilnut-Schritt lässt sich nicht anlegen und
+es gibt keine G-Code-Erzeugung. Es gibt weder Keilnutstoßen noch Keilnuträumen
+noch eine andere Bearbeitungsstrategie, und C-Achsen-Bearbeitung wird nicht
+unterstützt. Ein in einem älteren Projekt vorhandener Keilnut-Schritt bleibt
+erhalten und lässt sich löschen; die Erzeugung eines Programms mit einem solchen
+Schritt wird mit einer Meldung abgebrochen, die Step-Liste kennzeichnet ihn mit
 "noch ohne G-Code".
 
-Vorhanden sind nur Eingabe und Verwaltung der Daten:
+Im Programm sind nur Daten und Verwaltung vorhanden:
 
 - Werkzeugauswahl
 - Startwinkel und Winkelversatz für Wiederholungen (Abstand der Nutmitten von
@@ -907,10 +1064,12 @@ Vor dem Einsatz an einer realen Maschine muss deshalb immer sowohl der erzeugte 
 Die Vorschau besteht derzeit aus einer Seitenansicht des Werkstücks und einer
 zusätzlichen Vorderansicht für einen frei wählbaren Z-Schnitt.
 
+**Umfang der Vorschau:** Die Vorschau stellt Werkstück, Rohteil und den geometrischen Bearbeitungsweg der Schritte dar. Sie ist keine vollständige G-Code-Simulation: Sie zeigt weder jede einzelne Bewegung der erzeugten NC-Datei (Eilgang und Vorschub getrennt, Zyklusbahnen von G71/G72/G76) noch einen fortschreitenden Materialabtrag. Den erzeugten G-Code als Werkzeugweg zeigt nur die Hauptansicht von QtDragon-Lathe (Backplot). Eine integrierte Darstellung und Simulation des erzeugten G-Codes ist ein langfristiges Ziel und kein Bestandteil des aktuellen Funktionsumfangs.
+
 Aktueller Stand:
 
 - die Seitenansicht bleibt sichtbar
-- die Vorschau ist aus dem Scrollbereich gelöst und bleibt beim Bearbeiten dauerhaft im unteren Panel-Bereich sichtbar
+- die Vorschau ist aus dem Scrollbereich gelöst und bleibt beim Bearbeiten dauerhaft sichtbar (standalone in breiten Fenstern links oben neben der Schnittansicht, sonst über dem Formular; der Trenner ist verschiebbar)
 - die Schnittlage wird in der Seitenansicht farblich markiert
 - die Schnittlage kann direkt in der Seitenansicht verschoben werden
 - die Vorderansicht wird aus dem gesamten Programm berechnet
@@ -973,12 +1132,36 @@ gelesen.
 Die Eingabemasken arbeiten immer gegen die aktuell aktive Operation in der
 Step-Liste.
 
-Diese Kopplung gilt auch für den (vorbereiteten) Reiter `Keilnut` und den
-Programmkopf, damit geladene Programme nachvollziehbar editiert werden können.
+Diese Kopplung gilt auch für den Programmkopf (und für die vorbereiteten,
+derzeit nicht verfügbaren Keilnut-Daten), damit geladene Programme
+nachvollziehbar editiert werden können.
 
 ## Bekannte Einschränkungen
 
-- Das Panel ersetzt kein vollständiges CAM und keine Maschinenabnahme.
+- Das Panel ersetzt kein vollständiges CAM und keine Maschinenabnahme. Vor dem
+  Einsatz an der realen Maschine ist eine Prüfung durch den Anwender mit der
+  eigenen Werkzeug-, Spannmittel- und Maschinenkonfiguration nötig (Simulation,
+  Trockenlauf).
+- Die Vorschau ist keine vollständige G-Code-Simulation; im Standalone-Betrieb
+  gibt es keine integrierte Darstellung des erzeugten G-Codes (eingebettet zeigt
+  die Hauptansicht von QtDragon-Lathe den Werkzeugweg). Eine integrierte
+  Darstellung und Simulation ist ein langfristiges Ziel, kein Bestandteil von
+  0.9.3.
+- Es gibt keine vollständige Kollisionsprüfung von Werkzeughalter, Spannmitteln
+  und Maschine. Die Material- und Werkzeuggeometriemodelle sind begrenzt: das
+  Rohteil gilt als zentrisch mit konstantem Querschnitt, Werkzeuge sind durch die
+  Daten der Werkzeugtabelle beschrieben (keine vollständige Hülle), die
+  Aussagekraft der Prüfungen reicht nicht weiter als diese Modelle.
+- Fehlen Maschineninformationen oder lassen sie sich nicht zuverlässig ermitteln
+  (z. B. der Werkstücknullpunkt G54 im Standalone-Betrieb ohne laufende
+  Steuerung, Spindelfähigkeiten, Werkzeugkorrekturen), oder enthält das Programm
+  Bewegungen, die sich nicht vollständig bestimmen lassen, entsteht das Programm
+  nur als markierter **NC-Entwurf** und wird nicht an LinuxCNC übergeben. Das ist
+  kein Fehler des Generators: Bewegungen in parametrierten Unterprogrammen
+  (etwa den Einstichzyklen, die ihre Werte als Parameter übergeben) und innerhalb
+  bestimmter Zyklen lassen sich nicht in jedem Fall vor der Ausführung auflösen.
+  Ein Entwurf ist mit besonderer Sorgfalt in Simulation und Trockenlauf zu
+  prüfen.
 - Werkzeugtabelle und Kantenwinkel beschreiben nicht die ganze Werkzeughülle.
   Warnungen nennen gegebenenfalls nur die nachweislich freie Kantenlänge.
 - Hinterschnitte werden nur bearbeitet, wenn Werkzeugwinkel und erlaubte
@@ -992,8 +1175,10 @@ Programmkopf, damit geladene Programme nachvollziehbar editiert werden können.
   vollständig ausgebildetes Gewinde ab Gewindestart ist nicht zugesichert: es
   hängt von Spindelsynchronisation, Achsgeschwindigkeit, Beschleunigung und der
   tatsächlichen Maschinenbewegung ab.
-- G84 wird als LinuxCNC-Zyklus ohne Spindelsynchronisation verwendet;
-  Gewindesteigung als Vorschub und geeignetes Ausgleichsfutter vorsehen.
+- G84 wird als LinuxCNC-Zyklus ohne Spindelsynchronisation verwendet (kein
+  starres Gewindebohren); Gewindesteigung als Vorschub und ein Gewindebohrer-
+  Futter mit Längenausgleich vorsehen. Die Spindel kehrt am Grund die
+  Drehrichtung um.
 - Ein Abstich-Enddurchmesser größer null wird nicht gegen eine vorhandene
   Bohrung geprüft; ein bewusst stehen gelassener Zapfen ist möglich.
 - Die Maschinenprüfung ist keine vollständige Simulation aller LinuxCNC-
@@ -1010,6 +1195,9 @@ Programmkopf, damit geladene Programme nachvollziehbar editiert werden können.
   nachweisbar.
 - Auf kleiner eingebetteter Fläche (etwa 640 x 350 Pixel) ist der Arbeitsbereich
   scrollbar; Aktionsbuttons sind dort teils nur durch Scrollen erreichbar.
+- Die Keilnut-Bearbeitung ist nicht verfügbar (Reiter ausgeblendet).
+- Der Werkstücknullpunkt wird nur für G54 aus der Steuerung gelesen; G55 bis
+  G59.3 lassen sich zwar ausgeben, aber nicht aus der Steuerung lesen.
 - DIN-76-1-Freistich: nur metrische ISO-Gewinde und die in der Norm genannten
   Steigungen; die Stirn muss eine senkrechte Planfläche sein.
 - Eine Prüfung an einer realen Maschine ist nicht erfolgt. Simulation und
@@ -1017,25 +1205,89 @@ Programmkopf, damit geladene Programme nachvollziehbar editiert werden können.
 
 ## English overview
 
-LatheEasyStep is a conversational programming panel for lathes running
-LinuxCNC: you describe the part step by step, check the tool path in a preview
-and generate G-code. This repository contains the published source versions,
-the user documentation and the language resources (German, English, Spanish).
-The detailed operating instructions above are in German.
+LatheEasyStep is a dialog-driven CAM application for CNC lathes running
+LinuxCNC. Machining programs are created step by step, shown geometrically in a
+preview and output as G-code. The application preferably runs standalone and can
+alternatively be embedded as a QtVCP panel in QtDragon-Lathe. This repository
+contains the published source versions, the user documentation and the language
+resources (German, English, Spanish). The current version is 0.9.3. The detailed
+operating instructions above are in German; the user interface is available in
+German, English and Spanish.
+
+**Origin and direction.** LatheEasyStep grew out of the practical need for a
+modern, dialog-driven way to create programs for CNC lathes running LinuxCNC:
+build typical turning operations step by step, without manual G-code programming
+and without a detour through a large external CAD/CAM application. It was
+originally developed as an embedded QtVCP panel for QtDragon-Lathe. Because its
+scope has grown considerably, it will in future be developed primarily as a
+**standalone, dialog-driven CAM application**; standalone is the preferred way
+to run it. **Embedding in QtDragon-Lathe remains explicitly supported** and must
+stay usable. Both modes share one code base, the same function set, the same
+project files and machining strategies, and the same machine-aware program
+generation and limit checks. LatheEasyStep is a CAM application with optional
+LinuxCNC integration, not a replacement for the machine control.
+
+**Screenshots.** Real, unmodified captures of the running application in an
+isolated simulation (1920 × 1080 screen). The German and English captures are
+collected in [SCREENSHOTS.md](SCREENSHOTS.md).
+
+[![Standalone main view with machining plan, workpiece preview and form](screenshots/en/01_main.png)](screenshots/en/01_main.png)
+
+**Standalone main view** – preview at the top left, the step list of the machining plan below it, the form of the selected step on the right
+
+Click an image to open the original resolution.
+
+| | |
+| --- | --- |
+| [![Program tab with stock, work offset and retract planes](screenshots/en/10_program.png)](screenshots/en/10_program.png) | [![Machine profile dialog with machine, user and effective values](screenshots/en/07_machine-profile.png)](screenshots/en/07_machine-profile.png) |
+| **Program** – global settings: target machine, work offset, stock, retract and safety planes, tool change point | **Machine profile** – limits of the target machine read from the LinuxCNC configuration, own stricter values, effective values |
+| [![Facing tab with rectangular stock and tool path](screenshots/en/11_facing.png)](screenshots/en/11_facing.png) | [![Hexagon stock with longitudinal section and front view](screenshots/en/06_polygon-stock.png)](screenshots/en/06_polygon-stock.png) |
+| **Facing** – roughing and finishing of the end face (here on a 40 × 30 rectangular stock) | **Polygon stock** – hexagon (across flats 36) with longitudinal section and front view |
+| [![Contour tab with segment table, radii and chamfers](screenshots/en/02_contour.png)](screenshots/en/02_contour.png) | [![Stock removal tab with section view and front view](screenshots/en/03_stock-removal.png)](screenshots/en/03_stock-removal.png) |
+| **Contour** – segment table with radii and chamfers | **Stock removal** – roughing and finishing with section view and front view |
+| [![Grooving tab with tool, groove dimensions and preview](screenshots/en/12_grooving.png)](screenshots/en/12_grooving.png) | [![Parting-off tab with parameters and preview](screenshots/en/13_parting-off.png)](screenshots/en/13_parting-off.png) |
+| **Grooving** – tool, position, groove dimensions, infeed and chip breaking; the groove is highlighted in the preview | **Parting-off** – separate parting-off operation with reduced feed before the final size |
+| [![Threading tab with thread M30 x 3.5 and cutting values](screenshots/en/04_threading.png)](screenshots/en/04_threading.png) | [![Thread step further down with DIN 76 relief groove and spindle mode](screenshots/en/05_thread-relief-groove.png)](screenshots/en/05_thread-relief-groove.png) |
+| **Threading** – M30 × 3.5 (G76) with tool selection and cutting values | **Thread with relief groove** – DIN 76-1 relief groove in the thread step, spindle mode |
+| [![Relief groove tab as a separate step with the DIN 76-1 form calculated](screenshots/en/15_relief-groove.png)](screenshots/en/15_relief-groove.png) | [![Drilling tab with G73 chip-breaking drilling, tool and preview](screenshots/en/14_drilling.png)](screenshots/en/14_drilling.png) |
+| **Relief groove** – separate step: form, length and base diameter according to DIN 76-1 are calculated | **Drilling** – G73 chip-breaking drilling with tool, depth, feed and peck depth |
+| [![Panel embedded in the UTILS tab of QtDragon-Lathe](screenshots/en/08_embedded-panel.png)](screenshots/en/08_embedded-panel.png) | [![The generated G-code as a tool path in the QtDragon-Lathe main view](screenshots/en/09_embedded-toolpath.png)](screenshots/en/09_embedded-toolpath.png) |
+| **Embedded in QtDragon-Lathe** – the same panel in the "UTILS" tab; step list on the left, preview above the form | **Tool path in QtDragon** – the generated G-code (marked draft) in the QtDragon-Lathe main view |
+
+The captures show version 0.9.3. The preview shows the workpiece and the
+geometric machining path; it is not a full G-code simulation.
 
 **Operations.** Facing, contours (chamfers, radii, DIN 76-1 thread relief
 grooves), external and internal stock removal (roughing and finishing, G71/G72
 cycles or explicit toolpaths, undercuts), threading (G76, external and
 internal, right- and left-hand, metric and trapezoidal), grooving and
-parting-off, drilling (including G84 tapping) and a separate step for DIN 76-1
-thread relief grooves. The preview shows the tool path and a section view with
-grid and snap. Programs (`.lse`) and single steps (templates) can be saved,
-loaded and edited.
+parting-off, drilling (including G84 tapping with a floating tap holder) and a
+separate "Relief groove" tab for DIN 76-1 thread relief grooves. The preview shows the geometric tool path and a section view with
+grid and snap (it is not a full G-code simulation; only the QtDragon-Lathe
+main view shows the generated G-code as a tool path). Stock shapes: cylinder,
+tube (outer and inner diameter), rectangle/square and regular polygon ("N-gon",
+for example hexagon, 3 to 99 edges). Manufacturability is checked against the
+current material state, not only against the initial stock; for rectangle and
+polygon stock the application distinguishes the rotation diameter (enveloping
+circle) from the full-material diameter (inscribed circle), rejects finishing
+cylindrical faces and external threads in the range between them, and notes the
+interrupted cut. There is no minimum wall thickness, and wall values are purely
+geometric, not a strength statement. Programs (`.lse`) and single steps
+(templates) can be saved, loaded and edited.
 
-**Installation and operation.** Install the complete release folder, keep the
-Python package and the UI and language files together, and adapt the QTVCP
-command above to your machine configuration. The panel runs embedded as a tab
-in QtDragon-Lathe or standalone.
+**Installation and operation.** Copy the complete release folder to any
+location, keep the Python package and the UI and language files together, and
+start it standalone with the QTVCP command above; LinuxCNC with QTVCP must be
+installed, but the folder does not have to be inside a LinuxCNC configuration
+folder (a start from a folder outside was tested), and no running machine
+control is needed. For embedding in QtDragon-Lathe, adapt the `EMBED_TAB_*`
+entries above to your configuration. Outside a configuration folder the tool
+table is not found automatically unless the running INI names it; load it once
+with "Load..." (it is only read, never changed). Every QtVCP process started with
+the same INI creates a panel instance; a startup lock makes the machine profile
+window open in only one of them at start. Windows are never set smaller than
+640 × 480 pixels; 1024 × 768 is the smallest tested standalone size, embedded
+about 640 × 350 pixels with scroll areas.
 
 **Machine profile.** The panel reads axis, travel, speed, acceleration and
 spindle limits from your LinuxCNC configuration (read-only) and lets you set
@@ -1063,16 +1315,34 @@ in the configuration", not a statement about the mechanical capability of the
 machine.
 
 **Other points.** DIN 76-1 thread relief grooves are generated for metric ISO
-threads. Projects saved with 0.9.2 use project format 7; older projects can be
-opened and are converted when loading, but projects saved with 0.9.2 cannot be
-opened by 0.9.1 or older. Tested with LinuxCNC 2.10.0~pre2 (development state,
-December 2026) in the interpreter and in the QtDragon-Lathe simulation; no other
-version was tested, and no test on a real machine took place.
+threads. Version 0.9.3 keeps project format 7: projects saved with 0.9.2 open
+unchanged, and older projects are converted when loading, but projects saved
+with 0.9.2 or 0.9.3 cannot be opened by 0.9.1 or older. Projects with
+rectangular or polygon stock belong to 0.9.3; 0.9.2 does not know these stock
+shapes. Since 0.9.2 the ineffective field "max. speed S1" has been removed (the
+speed is limited by the step speed, the G96 maximum and the machine profile),
+the "Keyway" tab is hidden, and work offsets G55 to G59.3 are now output as
+selected (they were output as G54 before); regenerate programs that use a
+work offset other than G54. G84 tapping is not spindle-synchronized (no rigid
+tapping, no G33.1): a tap holder with axial compensation is required, and the
+spindle reverses at the bottom. Tested with LinuxCNC 2.10.0~pre2 (development
+states of December 2026, last `2:2.10.0~pre2+git20261228.1726.e919b4a5e6cc-1`)
+in the interpreter and in the simulation; no other version was tested, and no
+test on a real machine took place.
 
-**Limits.** The keyway machining interface is prepared, but G-code generation
-for keyway machining (slotting or broaching) is not yet implemented. C-axis
-machining strategies are not currently supported. Tool and collision checks use
-only the data of the LinuxCNC tool table; they do not model the complete holder,
-boring bar or machine envelope. Check the generated G-code, the actual tooling
-and the workholding by simulation and dry run before machining. See the German
-operating instructions above and the version notes in `CHANGELOG.md`.
+**Limits.** Keyway machining is prepared but not available: the tab is hidden
+and no G-code is generated (neither slotting nor broaching). C-axis machining
+strategies are not supported. There is no full G-code simulation (standalone has
+no integrated display of the generated G-code) and no full collision check of
+tool holder, workholding, boring bar and machine; tool and material checks use
+only the data of the LinuxCNC tool table and a simplified, centred stock model,
+so their significance is limited to those models. If machine information is
+missing or cannot be determined reliably (for example the G54 work offset when
+running standalone without a running control, spindle capabilities, tool
+offsets), or if motions cannot be resolved completely (parametrised
+subroutines, motions inside some cycles), the program is created only as a
+clearly marked **NC draft** that is not handed to LinuxCNC. Safety checks are not
+weakened by this. Check the generated G-code, the actual tooling and the
+workholding by simulation and dry run before machining; the checks do not replace
+your own machine-specific verification. See the German operating instructions
+above and the version notes in `CHANGELOG.md`.

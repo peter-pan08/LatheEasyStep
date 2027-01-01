@@ -1,6 +1,6 @@
-"""Gemeinsame DIN-76-Freistichfunktion fuer Gewindereiter und Reiter "Freistich" (Aufgabe 19I-2, 2026-10-21).
+"""Gemeinsame DIN-76-Freistichfunktion fuer Gewindereiter und Reiter "Freistich".
 
-Arbeitspaket 1 von 19I-1: aus den Gewindedaten die passende DIN-76-1-Form, die Grundprofilmasse und die Konturelemente
+Aus den Gewindedaten die passende DIN-76-1-Form, die Grundprofilmasse und die Konturelemente
 des Freistichs bestimmen - EINE Funktion fuer beide spaeteren Reiter. Isoliert, Qt-frei, noch nicht mit Generator,
 Pruefungen, Oberflaeche oder Dateiformat verbunden.
 
@@ -8,7 +8,7 @@ Es gibt hier weder eine Normtabelle noch eine eigene Geometrie: Tabellen und Kon
 `din76_undercut.undercut` (Tabelle 1 und 2, Bild 3 und 5), die NC-Uebersetzung und ihre Pruefung aus `din76_nc`.
 Neu sind nur die Auswahl der Form, die Grundprofilmasse und die Umsetzung in das Primitivformat der Kontur.
 
-Festlegungen (19I-2):
+Festlegungen:
 - Form: aussen A (normal) / B (kurz), innen C (normal) / D (kurz).
 - Grundprofil metrischer ISO-Gewinde nach ISO 724: H = sqrt(3)/2 * P, D1 = D - 5/4 * H, d3 = d - 17/12 * H. Das sind
   NORMATIVE NENNMASSE. Nicht daraus abgeleitet sind Toleranzlagen und die tatsaechlich gefertigten Masse (G76-Tiefe

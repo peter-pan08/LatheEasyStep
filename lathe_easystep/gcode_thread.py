@@ -13,7 +13,7 @@ THREAD_ORIENTATION_LABELS: Tuple[str, str] = ("Aussen", "Innen")
 THREAD_HAND_LABELS: Tuple[str, str] = ("Rechtsgewinde", "Linksgewinde")
 def _check_internal_thread_bore(op: Operation, settings: Dict[str, object] | None, major: float,
                                 approach_x: float, end_z: float, g76_start_z: float) -> None:
-    """Innengewinde gegen den bekannten Materialstand (2026-10-06, rs274):
+    """Innengewinde gegen den bekannten Materialstand (rs274):
     G76 schneidet vom Kern-Ø nach aussen bis zum Nenn-Ø (M12x1,75: Zuege
     Ø10,08 -> Ø12) und faehrt nach jedem Zug im Eilgang auf der Treiblinie
     (Startdurchmesser approach_x, M12x1,75: Ø9,32) zurueck an den Start.
@@ -72,7 +72,7 @@ def generate_thread_gcode(
     )
     z_dir = -1.0 if hand_idx == 0 else 1.0
     end_z = start_z + (z_dir * abs(length))
-    # LES-056 (2026-09-29): ein Gewinde, dessen Z-Bereich das Rohteil nicht
+    # Ein Gewinde, dessen Z-Bereich das Rohteil nicht
     # mindestens eine Steigung lang ueberdeckt, schneidet nur Luft - z. B.
     # Linksgewinde (Richtung +Z) mit "Gewindestart Z" an der Stirnseite.
     # Ein bewusst vor das Werkstueck gelegter Anlauf bleibt zulaessig.
@@ -96,7 +96,7 @@ def generate_thread_gcode(
     first_depth = automatic_positive("first_depth", max(thread_depth * 0.1, pitch * 0.05))
     raw_peak_offset = op.params.get("peak_offset")
     peak_offset = abs(finite_float(raw_peak_offset, "peak_offset")) if raw_peak_offset not in (None, "") else 0.0
-    # LES-028: ein explizit gesetzter, aber winziger peak_offset (z. B.
+    # Ein explizit gesetzter, aber winziger peak_offset (z. B.
     # 0.00001) war bisher weder exakt 0 (der bestehende "or"-Fallback
     # greift nur bei EXAKT 0.0) noch gross genug, um im vierstellig
     # gerundeten I-Wort sichtbar zu bleiben - er verschwand lautlos zu
@@ -283,7 +283,7 @@ def generate_thread_gcode(
             f"L{l_val:d}"
         )
     )
-    # LES-022 (dritte Etappe): G76 endet nachweislich (rs274-Verifikation)
+    # G76 endet nachweislich (rs274-Verifikation)
     # exakt bei (approach_x, end_z) - der letzte Gewindeschnitt faehrt auf
     # volle Tiefe bis zum Gewindeende und retraktiert NICHT automatisch.
     # Vorher blieb der gemeinsame Bewegungszustand faelschlich auf der

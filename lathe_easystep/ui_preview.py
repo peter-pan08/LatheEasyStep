@@ -3,7 +3,8 @@ from __future__ import annotations
 import logging
 from typing import Callable, Dict, List, Tuple
 
-from .checks import format_warning, validate_program_setup
+from .preview_geometry import build_stock_section_paths
+from .checks import format_warning, validate_program_setup, validate_thread_tool_data
 from .contour_features import normalize_relief_mode
 from .contour_logic import (
     build_contour_variants,
@@ -26,7 +27,7 @@ def setup_slice_view(handler) -> None:
     if getattr(handler, "_slice_view_setup_done", False):
         return
 
-    # LES-044: (RuntimeError, AttributeError) statt Exception - get_widget_
+    # (RuntimeError, AttributeError) statt Exception - get_widget_
     # by_name() faengt selbst schon fast jeden Fehler intern ab und liefert
     # sonst None, aber sein schneller Pfad (getattr(widget_root, name, None))
     # kann bei einem bereits zerstoerten C++-Qt-Objekt trotzdem ein
@@ -72,7 +73,7 @@ def setup_slice_view(handler) -> None:
         return
     handler._slice_view_setup_done = True
 
-    # LES-044: (RuntimeError, AttributeError) fuer alle folgenden Qt-Widget-
+    # (RuntimeError, AttributeError) fuer alle folgenden Qt-Widget-
     # Methodenaufrufe in dieser Funktion - RuntimeError bei einem zwischen
     # Lookup und Aufruf zerstoerten C++-Qt-Objekt, AttributeError bei einer
     # fehlenden Methode/einem fehlenden Handler-Attribut (z. B. beim
@@ -119,7 +120,7 @@ def setup_slice_view(handler) -> None:
             handler._log("[LatheEasyStep] slice callback fallback installed", level="info")
         except (RuntimeError, AttributeError) as exc:
             handler._log(f"[LatheEasyStep] slice callback fallback install failed: {exc}", level="warning")
-        # Raster/Fang/Konturpunkte (2026-10-04)
+        # Raster/Fang/Konturpunkte
         try:
             from .ui_contour_grid import setup_contour_grid_controls
             setup_contour_grid_controls(handler)
@@ -128,7 +129,7 @@ def setup_slice_view(handler) -> None:
 
 
 def reset_preview_view(handler) -> None:
-    """LES-050: sichtbare Aktion zum Zuruecksetzen von Zoom/Pan der Vorschau,
+    """Sichtbare Aktion zum Zuruecksetzen von Zoom/Pan der Vorschau,
     gleichwertig zum bestehenden Doppelklick (LathePreviewWidget.reset_view()).
     Betrifft nur die Bildschirmtransformation, nie Modell- oder
     Bearbeitungsdaten. Setzt beide Vorschau-Widgets zurueck (auch die
@@ -138,7 +139,7 @@ def reset_preview_view(handler) -> None:
         reset = getattr(widget, "reset_view", None)
         if callable(reset):
             try:
-                # LES-044: RuntimeError bei zerstoertem C++-Qt-Objekt
+                # RuntimeError bei zerstoertem C++-Qt-Objekt
                 # zwischen getattr() und Aufruf.
                 reset()
             except RuntimeError as exc:
@@ -151,7 +152,7 @@ def update_slice_view_button(handler, checked: bool) -> None:
     if button is None:
         return
     try:
-        # LES-044: _current_language_code() faengt ihre eigenen Qt-Wert-
+        # _current_language_code() faengt ihre eigenen Qt-Wert-
         # Zugriffe (combo.currentData()/currentIndex()) bereits intern ab,
         # aber ihr get_widget_by_name()-Aufruf liest "self.root_widget"
         # ohne getattr()-Fallback - auf einem minimalen Test-Handler ohne
@@ -235,7 +236,7 @@ def collect_preview_state(
                 active_operation = op
     else:
         try:
-            # LES-044: (RuntimeError, AttributeError) - _current_op_type()
+            # (RuntimeError, AttributeError) - _current_op_type()
             # liest self.tab_params ohne getattr()-Fallback (AttributeError
             # auf einem minimalen Test-Handler ohne dieses Attribut) und
             # ruft .currentIndex() auf einem Qt-Widget auf (RuntimeError bei
@@ -252,7 +253,7 @@ def collect_preview_state(
                 "coord_mode": handler.contour_coord_mode.currentIndex() if getattr(handler, "contour_coord_mode", None) else 0,
                 "segments": handler._collect_contour_segments(),
             }
-            # SICHERHEITSFUND 2026-09-21 (LES-052 Abschnitt 3 Teil A): eine
+            # Eine
             # neue, noch nicht zum Programm hinzugefuegte Kontur (dieser
             # Zweig laeuft nur, solange handler.model.operations noch leer
             # ist) kann voruebergehend zu wenige Punkte haben, waehrend der
@@ -271,7 +272,7 @@ def collect_preview_state(
                 active_operation = Operation(OpType.CONTOUR, params, contour_prims)
         elif current_type != OpType.PROGRAM_HEADER:
             try:
-                # LES-044: (RuntimeError, AttributeError) - collect_params()
+                # (RuntimeError, AttributeError) - collect_params()
                 # liest handler.param_widgets ohne getattr()-Fallback und
                 # ruft .value()/.currentIndex()/.text() auf Qt-Widgets auf;
                 # einzelne fehlerhafte Feld-Widgets faengt die Funktion
@@ -294,7 +295,7 @@ def collect_preview_state(
             }.get(current_type)
             if preview_builder:
                 try:
-                    # LES-044: (TypeError, ValueError, IndexError) - die
+                    # (TypeError, ValueError, IndexError) - die
                     # Vorschau-Builder rechnen mit params-Werten, die aus
                     # live editierten Textfeldern stammen koennen (collect_
                     # params() speichert einen nicht als Zahl parsbaren Text
@@ -358,7 +359,7 @@ def collect_preview_state(
     # Statusbox (anders als beim G-Code-Kommentarpfad) ist die aktuelle
     # UI-Sprache hier aber bekannt, siehe current_language() oben.
     prog["lang"] = lang
-    # LES-044: die folgenden zwei Bloecke bleiben bewusst breit - jeder
+    # Die folgenden zwei Bloecke bleiben bewusst breit - jeder
     # aggregiert mehrere unabhaengige Funktionen (Warnungen: drei,
     # Rohteil-/Rueckzugs-/Sperrzonen-Vorschau: vier), deren jeweilige
     # Fehlerursachen (Zahlenkonvertierung, Geometrie, Werkzeugtabellen-
@@ -368,10 +369,11 @@ def collect_preview_state(
     # dieser Datei. Beide betreffen nur die Vorschau-/Warnungsanzeige, nie
     # die G-Code-Erzeugung selbst.
     try:
+        preview_tools = getattr(getattr(handler, "_tool_table", None), "tools", {})
         structured_warnings = validate_program_setup(
             handler.model.operations,
-            {**prog, "tools": getattr(getattr(handler, "_tool_table", None), "tools", {})},
-        ) + handler._radius_warning_details()
+            {**prog, "tools": preview_tools},
+        ) + handler._radius_warning_details() + validate_thread_tool_data(handler.model.operations, preview_tools)
         prog["__warnings"] = get_machine_limit_warnings(prog) + [
             format_warning(w, lang) for w in structured_warnings
         ]
@@ -384,6 +386,9 @@ def collect_preview_state(
         if stock_primitives:
             paths.insert(0, stock_primitives)
             inserts += 1
+            for extra in build_stock_section_paths(prog):       # Vollmaterialgrenze und Teilmaterial-Schraffur
+                paths.insert(inserts, extra)
+                inserts += 1
 
         retract_primitives = build_retract_primitives(prog)
         if retract_primitives:
@@ -485,7 +490,7 @@ def on_toggle_slice_view(handler, checked: bool) -> None:
         f"slice_enabled={getattr(handler.preview, 'slice_enabled', None)}",
         level="info",
     )
-    # LES-044: (RuntimeError, AttributeError) - Qt-Widget-Methodenaufrufe auf
+    # (RuntimeError, AttributeError) - Qt-Widget-Methodenaufrufe auf
     # handler.preview/preview_slice/btn_slice_view, deren Lebensdauer nicht
     # garantiert ist (siehe Begruendung in setup_slice_view() oben).
     try:
@@ -527,7 +532,7 @@ def on_toggle_slice_view(handler, checked: bool) -> None:
 def sync_slice_widget(handler) -> None:
     if handler.preview is None or handler.preview_slice is None:
         return
-    # LES-044: (RuntimeError, AttributeError) fuer die Qt-Widget-Aufrufe
+    # (RuntimeError, AttributeError) fuer die Qt-Widget-Aufrufe
     # unten - siehe Begruendung in setup_slice_view() oben; das Debug-Log
     # zwischendrin bekommt zusaetzlich TypeError (Formatierungs-/len()-
     # Fehler bei unerwarteten Attributwerten statt einem Qt-Aufruf).
@@ -621,7 +626,7 @@ def refresh_preview(
 
 
 def _detect_preview_collision(paths, program=None) -> bool:
-    """Blinkende Kollisionsanzeige. F7 (Praxis-Audit 2026-10-02): ZB ist der
+    """Blinkende Kollisionsanzeige. F7: ZB ist der
     Beginn der Spannbacken und eine harte Grenze nur fuer Aussenwerkzeuge -
     wie im Generator. Mit Programmkontext zaehlen die Bahnen der
     Aussen-Steps (Operations-Klassifikation, nicht X) gegen ZB + Backenrand;
@@ -649,7 +654,7 @@ def _detect_preview_collision(paths, program=None) -> bool:
         except (TypeError, ValueError, IndexError, AttributeError) as exc:
             _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "_detect_preview_collision", exc)
             return False
-    # LES-044: (TypeError, ValueError, IndexError, AttributeError) - liest
+    # (TypeError, ValueError, IndexError, AttributeError) - liest
     # primitive-Dicts per .get()/Indexzugriff und entpackt p1/p2/points als
     # (x, z)-Paare; ein malformter Primitive-Eintrag (kein Dict, zu kurzes
     # p1/p2, None statt eines Punkts) loest genau diese vier Klassen aus.
@@ -669,7 +674,7 @@ def _detect_preview_collision(paths, program=None) -> bool:
         for prim_list in paths:
             for pr in prim_list:
                 role = pr.get("role")
-                if role in ("stock", "retract", "worklimit", "chuck_nogo"):
+                if role in ("stock", "stock_full", "stock_partial", "retract", "worklimit", "chuck_nogo"):
                     continue
                 prim_type = pr.get("type")
                 if prim_type == "polyline":

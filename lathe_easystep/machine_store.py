@@ -1,4 +1,4 @@
-"""Speicherung der Maschinenprofile (LES-055, MP-1): ein JSON-Dokument je Maschine.
+"""Speicherung der Maschinenprofile: ein JSON-Dokument je Maschine.
 
 Speicherort: `$XDG_CONFIG_HOME/LatheEasyStep/machines/<uuid>.json` (Standard `~/.config/...`), also
 ausserhalb des Programmverzeichnisses und der LinuxCNC-Konfiguration. Schreiben ausschliesslich atomar

@@ -1,4 +1,4 @@
-"""Vorschau-Ansichtszustand (LES-052, fuenfte Kategorie: `ViewState`).
+"""Vorschau-Ansichtszustand (`ViewState`).
 
 Ersetzt die bisher lose auf `LathePreviewWidget` (`preview_widget.py`)
 gefuehrten Attribute (Zoom/Pan/Slice-Position/Ansichtsmodus/Legenden-Auf-
@@ -19,7 +19,7 @@ Modul komplett ohne Qt-Import auskommt und wie die anderen Zustandsklassen
 ohne laufende Qt-Anwendung testbar bleibt. Die `_view_pan`-Property auf dem
 Widget baut das `QPointF` erst an der Grenze zu Qt.
 
-`language` (ID-only-Vollaudit 2026-09-21): die Canvas-Beschriftung (Legende,
+`language`: die Canvas-Beschriftung (Legende,
 Warnungsbox, Schnitt-/Vorderansicht-Labels) war zuvor fest Deutsch, da
 `preview_widget.py` keine Sprache kannte. `PreviewView.apply_paths()`
 (`ui_preview_view.py`) und `_apply_language_texts()`

@@ -16,8 +16,8 @@ Steuerpunkt liegt (LinuxCNC-Schneidenradiuskorrektur: Q2 = Mittelpunkt
 Plausibilitaet gegen vertauschte Angaben muss der Plattenkoerper in diesen
 Quadranten bzw. diese Halbebene hineinreichen (Q1-Q4 Mittellinie +/- 45
 Grad, Q5-Q8 +/- 90 Grad, offene Ueberlappung). Dass die Mittellinie
-zwischen I und J liegt, verlangt LinuxCNC nicht (bis 2026-10-07 hier
-verlangt - SVJCR/VCMT I87 J52 Q2 galt dadurch als Werkzeug ohne Winkel);
+zwischen I und J liegt, verlangt LinuxCNC nicht (eine solche Forderung
+liesse SVJCR/VCMT I87 J52 Q2 als Werkzeug ohne Winkel gelten);
 ebenso darf eine Kante ueber den Sektor hinausgehen (75-Grad-Halter
 SSBCR I105 J15 Q2). Die Sicherheit liefert die Keilpruefung gegen die
 Kontur, nicht diese Plausibilitaet.
@@ -158,8 +158,8 @@ def motion_clear_of_wedge(p0: Point, p1: Point, external: bool, wedge: Tuple[flo
     das Werkzeug faehrt nicht in Richtung seines eigenen Koerpers. Laeuft die
     Bewegung auf einer bereits keilfrei geprueften Kontur (Nachziehen), folgt
     das schon aus `wedge_clearance_violation()`; die Pruefung sichert es fuer
-    jede Bewegung ausdruecklich ab. Bis 2026-09-30 zusaetzlich fest 3 Grad -
-    geometrisch nicht begruendet (verhinderte keilfreie Nachziehwege)."""
+    jede Bewegung ausdruecklich ab. Ein zusaetzlicher fester Winkel von 3 Grad
+    waere geometrisch nicht begruendet (er verhinderte keilfreie Nachziehwege)."""
     sign = 1.0 if external else -1.0
     dr = sign * (float(p1[0]) - float(p0[0])) / 2.0
     dz = float(p1[1]) - float(p0[1])
@@ -177,7 +177,7 @@ def motion_clear_of_wedge(p0: Point, p1: Point, external: bool, wedge: Tuple[flo
 def edge_into_generated_surface(tool_info: object, external: bool, facing: bool,
                                 use_orientation: bool = True) -> Optional[Dict[str, float]]:
     """Liegt eine Schneidkante auf der Werkstueckseite der Flaeche, die der
-    Schnitt erzeugt (2026-10-09)? Laengs (Zylinder): Werkstueck auf der -X-Seite
+    Schnitt erzeugt? Laengs (Zylinder): Werkstueck auf der -X-Seite
     (innen gespiegelt) - erlaubt sind normierte Kantenwinkel 0..180 Grad. Plan:
     Werkstueck auf der -Z-Seite - erlaubt -90..90 Grad. Eine Kante ausserhalb
     reicht um Kantenlaenge x Anteil unter die erzeugte Flaeche (beim Planen

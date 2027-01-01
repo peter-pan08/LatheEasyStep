@@ -5,7 +5,7 @@ from qtpy import QtWidgets
 from .dirty_state import DirtyState
 from .model import OpType
 from .translations import TRANSLATIONS
-from .ui_helpers import current_language as _lang
+from .ui_helpers import StatusNotice, current_language as _lang
 from .ui_persistence import handle_save_changes
 
 
@@ -51,7 +51,7 @@ def clear_dirty_operation(handler, operation_index: int) -> None:
 
 
 def reindex_dirty_operations_after_removal(handler, removed_index: int) -> None:
-    """SICHERHEITSFUND 2026-09-13: `DirtyState.operation_indices` sind reine
+    """`DirtyState.operation_indices` sind reine
     Listenpositionen. Loeschen einer Operation verschiebt alle NACHFOLGENDEN
     Operationen um eine Position nach vorn (`ProgramModel.remove_operation()`),
     ohne dass die dirty-Menge das je nachvollzogen hat - ein zuvor dirty
@@ -67,7 +67,7 @@ def reindex_dirty_operations_after_removal(handler, removed_index: int) -> None:
 
 
 def reindex_dirty_operations_after_insert(handler, inserted_index: int) -> None:
-    """SICHERHEITSFUND 2026-09-13: Gegenstueck zu
+    """Gegenstueck zu
     `reindex_dirty_operations_after_removal` - wird eine Operation VOR
     bereits vorhandenen eingefuegt (aktuell nur der Sonderfall "Programmkopf
     nachtraeglich an Position 0 einfuegen", `operations.insert(0, op)`),
@@ -80,7 +80,7 @@ def reindex_dirty_operations_after_insert(handler, inserted_index: int) -> None:
 
 
 def swap_dirty_operation_indices(handler, index_a: int, index_b: int) -> None:
-    """SICHERHEITSFUND 2026-09-13: siehe `reindex_dirty_operations_after_removal`
+    """Siehe `reindex_dirty_operations_after_removal`
     - dasselbe Problem fuer "Step nach oben/unten verschieben"
     (`ProgramModel.move_up()`/`move_down()`, reines Vertauschen zweier
     Listenplaetze). Eine dirty-Markierung muss der OPERATION folgen, nicht
@@ -106,8 +106,8 @@ def has_unsaved_changes(handler) -> bool:
 
 def set_status_notice(handler, text: str) -> None:
     """Erfolgsmeldung in der Statuszeile statt eines modalen Dialogs
-    (Vorlagen-Block 2026-09-29). Die naechste Aenderung loescht sie."""
-    handler._status_notice = str(text or "")
+    Die naechste Aenderung loescht sie."""
+    handler._status_notice = text if isinstance(text, StatusNotice) else str(text or "")
     try:
         handler._update_dirty_status()
     except Exception:
@@ -115,7 +115,7 @@ def set_status_notice(handler, text: str) -> None:
 
 
 def dirty_status_text(handler) -> str:
-    """Seit 2026-09-29: ungespeichert ist immer das PROGRAMM (die .lse
+    """Ungespeichert ist immer das PROGRAMM (die .lse
     enthaelt jeden Step vollstaendig); geaenderte Steps werden nur als
     Anzahl genannt - ein Step braucht keine eigene .step.json."""
     lang = _lang(handler)
@@ -127,12 +127,13 @@ def dirty_status_text(handler) -> str:
         if dirty_ops:
             unit_key = "dirty.steps_plural" if dirty_ops != 1 else "dirty.steps_singular"
             text += f" ({dirty_ops} {TRANSLATIONS.tr(unit_key, lang)})"
-    notice = str(getattr(handler, "_status_notice", "") or "")
+    raw = getattr(handler, "_status_notice", "") or ""
+    notice = raw.render(lang) if isinstance(raw, StatusNotice) else str(raw)
     return f"{text} - {notice}" if notice else text
 
 
 def make_label_readable(label, tooltip: str = "") -> None:
-    """20F-1: Statusmeldungen duerfen bei schmaler Flaeche nicht rechts abgeschnitten werden: Zeilenumbruch, die Breite darf unter die
+    """Statusmeldungen duerfen bei schmaler Flaeche nicht rechts abgeschnitten werden: Zeilenumbruch, die Breite darf unter die
     Textbreite schrumpfen (statt die Flaeche zu verbreitern), und der volle Text steht zusaetzlich im Tooltip."""
     try:
         label.setWordWrap(True)
@@ -164,7 +165,7 @@ def update_dirty_status(handler) -> None:
             button.setText(base + (" *" if dirty else ""))
         except Exception:
             pass
-        # LES-024: "Aenderungen speichern" ohne offene Aenderungen zeigte
+        # "Aenderungen speichern" ohne offene Aenderungen zeigte
         # bisher erst NACH dem Klick eine "nichts zu speichern"-Meldung
         # (handle_save_changes()). Wie bei "Step speichern" und den
         # Listenaktionen (siehe update_save_step_button_state()/

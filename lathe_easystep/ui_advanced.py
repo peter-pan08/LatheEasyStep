@@ -89,7 +89,7 @@ def _ensure_row(handler, layout: QtWidgets.QFormLayout, label_name: str, _label_
         existing_widget = None
     if existing_widget is None:
         existing_widget = handler._get_widget_by_name(widget.objectName())
-        # Funktionsaudit 2026-09-29: die tolerante Suche liefert fuer Namen mit
+        # Die tolerante Suche liefert fuer Namen mit
         # "preview" das Vorschau-Widget - "program_preview_warnings" wurde
         # dadurch nie angelegt (Einstellung im Panel nicht erreichbar).
         if existing_widget is not None and getattr(existing_widget, "objectName", lambda: "")() != widget.objectName():
@@ -193,7 +193,7 @@ def _ensure_program_widgets(handler, root) -> None:
             handler._log(f"[LatheEasyStep] machine profile row failed: {exc}", level="warning")
         except Exception:
             pass
-    # LES-013: G96/G97 ist keine Programm-globale Einstellung mehr, sondern
+    # G96/G97 ist keine Programm-globale Einstellung mehr, sondern
     # pro Operation waehlbar (Planen/Abspanen/Einstich/Gewinde) - eine
     # Festdrehzahl-Bohrung braucht z. B. nie CSS, waehrend ein Aussendrehen
     # in derselben Ablaufreihenfolge davon profitieren kann. Die globale
@@ -379,7 +379,7 @@ def _ensure_parting_widgets(handler, root) -> None:
 
 
 def _ensure_relief_widgets(handler, root) -> None:
-    """Reiter "Freistich" (19I-4): DIN-76-1-Freistich als eigener Step. Nur Eingaben, die der Anwender entscheidet;
+    """Reiter "Freistich": DIN-76-1-Freistich als eigener Step. Nur Eingaben, die der Anwender entscheidet;
     Form (A-D), Laenge, Tiefe, Radien und Flankenwinkel berechnet LES aus Durchmesser und Steigung (`din76_feature`)."""
     layout = _form_layout(root, "tabRelief", "formLayoutRelief")
     if layout is None:
@@ -403,7 +403,7 @@ def _ensure_relief_widgets(handler, root) -> None:
     if info is not None:
         info.setWordWrap(True)
         info.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        info.setProperty("les_computed_text", True)       # 19I-6: nicht von apply_unit_suffix kuerzen lassen
+        info.setProperty("les_computed_text", True)       # Nicht von apply_unit_suffix kuerzen lassen
     hint = getattr(handler, "relief_hint", None)
     if hint is None:
         hint = _label("relief_hint", "")
@@ -502,7 +502,7 @@ def _ensure_status_widgets(handler, root) -> None:
     except Exception:
         pass
     if isinstance(layout, QtWidgets.QGridLayout):
-        # LES-050: stepActionsPanel.ui nutzt seit dem Buttonzustand-Umbau
+        # StepActionsPanel.ui nutzt seit dem Buttonzustand-Umbau
         # (schmale Splitter/Fenster duerfen Buttontext nicht mehr quetschen)
         # ein QGridLayout statt QHBoxLayout - das hat kein insertWidget(),
         # daher hier die Grid-Position von btnSaveChanges ermitteln und das

@@ -21,6 +21,7 @@ from .translations import TRANSLATIONS
 from .view_state import ViewState
 from .preview_scene import (
     build_front_view_draw_plan,
+    build_stock_section_plan,
     build_front_view_screen_plan,
     build_preview_draw_plan,
     primitive_strokes,
@@ -39,10 +40,9 @@ from .preview_geometry import (
     interp_x_at_z,
     interp_x_hits_at_z,
     legend_layout,
-    LEGEND_ENTRIES,
+    legend_entries_for,
     offset_polygons_to_screen,
     point_cross_lines,
-    path_hits_at_slice,
     preview_primitives_to_points,
     PREVIEW_CHROME_FILLS,
     PREVIEW_CHROME_STYLES,
@@ -95,7 +95,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
         self.setMinimumHeight(200)
         self._base_span = 10.0  # Default 10x10 mm viewport
         self.setCursor(QtCore.Qt.OpenHandCursor)
-        # Raster/Fang/Konturpunkt-Bearbeitung (2026-10-04): reine Bedien-
+        # Raster/Fang/Konturpunkt-Bearbeitung: reine Bedien-
         # einstellungen; Werkstueckkoordinaten entstehen nur aus einer
         # Benutzeraktion (Klick/Ziehen) ueber dieselbe Abbildung wie die
         # Geometrie (screen_to_workpiece).
@@ -116,7 +116,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
         except Exception:
             pass
 
-    # ---- ViewState-Properties (LES-052) --------------------------------
+    # ---- ViewState-Properties --------------------------------
     # Delegieren transparent an self._view, damit bestehende Lese-/
     # Schreibzugriffe (intern wie in Tests) unveraendert weiter funktionieren.
     @property
@@ -226,7 +226,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
         try:
             print(f"[LatheEasyStep][debug] {message}")
         except (OSError, UnicodeError) as exc:
-            # LES-044: nur Ausgabefehler abfangen (z. B. geschlossene Pipe/
+            # Nur Ausgabefehler abfangen (z. B. geschlossene Pipe/
             # Terminal, nicht kodierbare Zeichen) - ein reiner Debug-Print
             # ohne fachliche Logik, andere Ausnahmen sollen sichtbar bleiben.
             _LOGGER.debug("[LatheEasyStep] %s: print failed: %s", "_debug_slice", exc)
@@ -304,7 +304,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
             )
         if emit:
             try:
-                # LES-044: bewusst breit - emit() ruft synchron beliebigen
+                # Bewusst breit - emit() ruft synchron beliebigen
                 # verbundenen Empfaengercode auf (Handler-Slots); dessen
                 # Ausnahmeklassen liegen ausserhalb der Kontrolle dieser
                 # Methode.
@@ -315,7 +315,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
             callback = getattr(self, "_slice_change_callback", None)
             if callable(callback):
                 try:
-                    # LES-044: bewusst breit - Fallback-Callback fuer
+                    # Bewusst breit - Fallback-Callback fuer
                     # denselben Zweck wie sliceChanged.emit() oben, ebenso
                     # beliebiger Fremdcode.
                     callback(self.slice_z)
@@ -351,7 +351,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
         return interp_x_hits_at_z(path, z)
 
     def _chrome_pen(self, key: str) -> QtGui.QPen:
-        """LES-044: Qt-Adaption fuer PREVIEW_CHROME_STYLES (preview_geometry.py)
+        """Qt-Adaption fuer PREVIEW_CHROME_STYLES (preview_geometry.py)
         - Stil-Mapping bewusst lokal im Methodenkoerper (nicht Modulebene): der
         Stub-Qt-Testmodus faket QtCore.Qt als leeres Namespace-Objekt ohne
         SolidLine/DashLine/DashDotLine, siehe Begruendung bei den anderen
@@ -408,9 +408,6 @@ class LathePreviewWidget(QtWidgets.QWidget):
         self.front_operation = operation
         self.update()
 
-    def _path_hits_at_slice(self, path) -> List[float]:
-        return path_hits_at_slice(path, self.slice_z, self.primitives_to_points)
-
     def _front_program_operations(self) -> List[Operation]:
         ops = getattr(self, "front_program", {}).get("__operations")
         if isinstance(ops, list):
@@ -442,6 +439,31 @@ class LathePreviewWidget(QtWidgets.QWidget):
             front_operations=self._front_program_operations(),
             to_points=self.primitives_to_points,
         )
+
+    def _draw_stock_section(self, painter: QtGui.QPainter, center: QtCore.QPointF, scale: float, section: dict) -> None:
+        """Querschnittspolygon des Rohteils (gefuellt; an abgedrehten Stellen auf den Kreis des Durchmessers begrenzt) und Beschriftung
+        mit Rotations- und Vollmaterialdurchmesser. Keine eigene Geometrierechnung - alles aus `build_stock_section_plan`."""
+        polygon = QtGui.QPolygonF([QtCore.QPointF(center.x() + x * scale, center.y() - y * scale) for x, y in section["polygon"]])
+        path = QtGui.QPainterPath()
+        path.addPolygon(polygon)
+        path.closeSubpath()
+        fill = section.get("fill_diameter")
+        if fill:
+            clip = QtGui.QPainterPath()
+            radius = float(fill) * 0.5 * scale
+            clip.addEllipse(center, radius, radius)
+            path = path.intersected(clip)
+        painter.save()
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(QtGui.QBrush(QtGui.QColor(*FRONT_VIEW_FILL_COLORS["end_contour_fill"])))
+        painter.drawPath(path)
+        entry = FRONT_VIEW_RING_STYLES["stock_section"]
+        painter.setPen(QtGui.QPen(QtGui.QColor(*entry["color"]), entry["width"]))
+        painter.setBrush(QtCore.Qt.NoBrush)
+        painter.drawPolygon(polygon)
+        # Beschriftung nicht hier an feste Position zeichnen (lag auf "D final"); _paint_front_view stapelt alle Infozeilen
+        self._front_section_label = TRANSLATIONS.tr(section["label_key"], self.language).format(**section["label_params"])
+        painter.restore()
 
     def _draw_front_keyway_overlay(self, painter: QtGui.QPainter, center: QtCore.QPointF, scale: float):
         painter.save()
@@ -497,16 +519,20 @@ class LathePreviewWidget(QtWidgets.QWidget):
         painter.drawLine(*(QtCore.QPointF(*point) for point in layout["horizontal_axis"]))
         painter.drawLine(*(QtCore.QPointF(*point) for point in layout["vertical_axis"]))
 
+        # Nicht rotationssymmetrisches Rohteil - der Querschnitt ist das Polygon (nicht die Huellkreisflaeche)
+        section = build_stock_section_plan(prog, outer_dia)
+        unmachined = section is not None and outer_dia >= stock_od - 1e-3
         draw_plan = build_front_view_draw_plan(
             stock_od=stock_od,
             stock_id=stock_id,
-            outer_fill_diameter=outer_dia,
+            stock_full_diameter=section["d_full"] if section else 0.0,
+            outer_fill_diameter=0.0 if unmachined else outer_dia,
             inner_fill_diameter=inner_dia,
             outer_hits=outer_hits,
             inner_hits=inner_hits,
             active_diameters=active_diams,
         )
-        # LES-044/LES-051: Farben/Breiten/Stile kommen aus dem reinen
+        # Farben/Breiten/Stile kommen aus dem reinen
         # Datenvertrag FRONT_VIEW_RING_STYLES (preview_geometry.py). Stil-
         # Mapping bewusst lokal (nicht Modulebene) - siehe Begruendung beim
         # Legende-Stil-Mapping weiter unten in dieser Datei.
@@ -548,6 +574,9 @@ class LathePreviewWidget(QtWidgets.QWidget):
                 painter.drawEllipse(QtCore.QPointF(*circle.center), circle.radius, circle.radius)
             painter.restore()
 
+        if section is not None:
+            self._draw_stock_section(painter, center, scale, section)
+
         self._draw_front_keyway_overlay(painter, center, scale)
 
         for circle in screen_plan["rings"]:
@@ -558,17 +587,27 @@ class LathePreviewWidget(QtWidgets.QWidget):
             z=f"{self.slice_z:.3f}"
         )
         painter.drawText(10, self.height() - 10, front_view_label)
+        info_lines = []
+        section_label = getattr(self, "_front_section_label", None)
+        if section is not None and section_label:
+            info_lines.append(section_label)
+        self._front_section_label = None
         if active_diams:
-            d_final_label = TRANSLATIONS.tr("runtime.preview.front_view.d_final", self.language).format(
+            info_lines.append(TRANSLATIONS.tr("runtime.preview.front_view.d_final", self.language).format(
                 values=", ".join(f"{d:.3f}" for d in active_diams[:3])
-            )
-            painter.drawText(10, 16, d_final_label)
-        d_max_label = TRANSLATIONS.tr("runtime.preview.front_view.d_max", self.language).format(
+            ))
+        info_lines.append(TRANSLATIONS.tr("runtime.preview.front_view.d_max", self.language).format(
             value=f"{max_diameter:.3f}"
-        )
-        painter.drawText(10, 32, d_max_label)
+        ))
+        # Infozeilen untereinander (kein Uebereinanderschreiben), bei schmaler Vorschau gekuerzt statt abgeschnitten
+        metrics = painter.fontMetrics()
+        line_height = max(14, metrics.height() + 2)
+        available = max(40, self.width() - 20)
+        for index, line in enumerate(info_lines):
+            painter.drawText(10, 16 + index * line_height,
+                             metrics.elidedText(line, QtCore.Qt.ElideRight, available))
 
-    # ---- Raster / Fang / Konturpunkte (2026-10-04) ----------------------
+    # ---- Raster / Fang / Konturpunkte ----------------------
     def _edit_active(self) -> bool:
         """Bearbeitung nur im Bearbeitungsmodus, in der Seitenansicht und wenn
         der Besitzer sie zulaesst (Kontur-Reiter)."""
@@ -828,7 +867,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
         try:
             paths = self.primitives_to_points(self.primitives)
         except (TypeError, ValueError, IndexError) as exc:
-            # LES-044: preview_primitives_to_points() liest p1/p2/c aus
+            # preview_primitives_to_points() liest p1/p2/c aus
             # primitive-Dicts per tuple()/Indexzugriff und rechnet damit
             # (math.hypot) - fehlerhafte Primitives (falsche Laenge/Typ)
             # loesen TypeError/IndexError/ValueError aus, keine anderen
@@ -843,7 +882,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
             try:
                 self._paint_slice_view(painter)
             except Exception as exc:
-                # LES-044: bewusst breit, wie beim Seitenansicht-Zweig weiter
+                # Bewusst breit, wie beim Seitenansicht-Zweig weiter
                 # unten - ohne dieses Netz beendet PyQt5 den ganzen Prozess,
                 # sobald _paint_slice_view() eine unbehandelte Ausnahme
                 # wirft (empirisch bestaetigt), statt nur diesen einen Frame
@@ -856,7 +895,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
             try:
                 self._paint_front_view(painter)
             except Exception as exc:
-                # LES-044: siehe Begruendung beim Schnittansicht-Zweig oben.
+                # Siehe Begruendung beim Schnittansicht-Zweig oben.
                 _LOGGER.debug("[LatheEasyStep] %s: unexpected exception suppressed: %s", "paintEvent/front", exc)
             finally:
                 painter.end()
@@ -909,6 +948,10 @@ class LathePreviewWidget(QtWidgets.QWidget):
                         z=f"{zline:.3f}"
                     )
                     text_pos = QtCore.QPointF(*grid["slice"]["label_pos"])
+                    # Beschriftung innerhalb des Widgets halten (am rechten Rand wurde sie abgeschnitten)
+                    label_width = painter.fontMetrics().horizontalAdvance(label)
+                    if text_pos.x() + label_width > self.width() - 4:
+                        text_pos.setX(max(4.0, self.width() - 4 - label_width))
                     painter.setPen(self._chrome_pen("side_slice_label"))
                     painter.drawText(text_pos, label)
                 except Exception as exc:
@@ -948,7 +991,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
             painter.setPen(font_pen)
             painter.drawText(QtCore.QPointF(*grid["z_label_pos"]), "Z")
             painter.drawText(QtCore.QPointF(*grid["x_label_pos"]), "X")
-            # LES-051: Farben/Breiten/Stile kommen jetzt aus dem reinen
+            # Farben/Breiten/Stile kommen jetzt aus dem reinen
             # Datenvertrag PREVIEW_DRAW_STYLES (preview_geometry.py).
             preview_line_styles = {
                 "solid": QtCore.Qt.SolidLine,
@@ -1021,7 +1064,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
             if legend_enabled:
                 # --- Legend: "Legende" header is always visible, click toggles details ---
                 try:
-                    # LES-051: Label/Farbe/Stil kommen jetzt aus dem reinen
+                    # Label/Farbe/Stil kommen jetzt aus dem reinen
                     # Datenvertrag LEGEND_ENTRIES (preview_geometry.py) - hier
                     # nur noch die Qt-Adaption (QPen/QColor-Konstruktion).
                     # Line-Style-Mapping bewusst lokal (nicht Modulebene): der
@@ -1044,7 +1087,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
                                 line_styles[entry["style"]],
                             ),
                         )
-                        for entry in LEGEND_ENTRIES
+                        for entry in legend_entries_for(getattr(self, "front_program", None))
                     ]
 
                     layout = legend_layout(len(legend_items), collapsed=collapsed)
@@ -1079,7 +1122,7 @@ class LathePreviewWidget(QtWidgets.QWidget):
             )
             if status_layout is not None:
                 try:
-                    # LES-051: Farben/Kopfzeile kommen aus dem reinen
+                    # Farben/Kopfzeile kommen aus dem reinen
                     # Datenvertrag STATUS_BOX_STYLE (preview_geometry.py).
                     painter.setPen(QtGui.QPen(QtGui.QColor(*STATUS_BOX_STYLE["border_color"]), 1))
                     painter.setBrush(QtGui.QBrush(QtGui.QColor(*STATUS_BOX_STYLE["fill_color"])))

@@ -1,4 +1,4 @@
-"""Zentraler Werkzeugtabellen-Zustand (LES-052, dritte Etappe).
+"""Zentraler Werkzeugtabellen-Zustand.
 
 Ersetzt die bisherigen losen Handler-Attribute `tools`, `_loaded_tools` und
 `_missing_iso_tools` durch ein einzelnes typisiertes Objekt

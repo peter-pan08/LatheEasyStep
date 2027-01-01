@@ -1,11 +1,11 @@
-"""Maschinenprofil-Verwaltung (LES-055, MP-3/MP-6/MP-8-Grundlage): Zusammenspiel von Reader, Identitaet und Speicher.
+"""Maschinenprofil-Verwaltung: Zusammenspiel von Reader, Identitaet und Speicher.
 Qt-frei - die Dialoge (`ui_machine_profile.py`) rufen nur diese Schicht auf.
 
 * `MachineProfileManager`: erkennt die Zielmaschine (eingebettet: aktive INI; Standalone: ausdruecklich gewaehlte INI),
   entscheidet, ob das Popup geoeffnet werden muss (`startup_decision`), fuehrt Ermittlungen aus (`scan`) und
   uebertraegt sie ueber `MachineProfile.update_auto` (`apply_scan`).
 * `ProfileEditSession`: Arbeitskopie eines Profils fuer den Dialog (Bearbeiten, Pruefen, Speichern, Abbrechen).
-* `machine_context`: zentrale Schnittstelle fuer die spaetere Grenzwertpruefung (MP-4/MP-5).
+* `machine_context`: zentrale Schnittstelle fuer die spaetere Grenzwertpruefung.
 
 Keine automatischen Wiederholungen, keine Schreibzugriffe ausser den Profildateien im Profilordner.
 """
@@ -16,12 +16,18 @@ import math
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from . import machine_identity as ident
 from . import machine_reader as reader
 from .machine_profile import (
-    DEFINITIONS_VERSION, EffectiveValue, MachineProfile, ParamDef, ProfileValueError, Reading, UpdateReport, utc_now,
+    EffectiveValue,
+    MachineProfile,
+    ParamDef,
+    ProfileValueError,
+    Reading,
+    UpdateReport,
+    utc_now,
 )
 from .machine_store import MachineProfileStore, NeedsConfirmation, ProfileFileError
 
@@ -95,7 +101,7 @@ def _same(a, b) -> bool:
 def scan_configuration(ini_path: str, *, stat: object = None, use_runtime: bool = False,
                        runtime_ini: Optional[str] = None) -> ScanResult:
     """Ermittelt Maschinenparameter. Laufzeitwerte werden nur genutzt, wenn `use_runtime` gesetzt ist **und** der Status zu
-    derselben INI gehoert (sonst wuerde eine fremde Sitzung ein anderes Profil bestaetigen)."""
+    derselben INI gehoert (sonst wuerde ein fremder LinuxCNC-Lauf ein anderes Profil bestaetigen)."""
     static = reader.read_static_ini(ini_path)
     snap = reader.RuntimeSnapshot()
     note = ""
@@ -277,7 +283,7 @@ class MachineProfileManager:
         profile.definitions_version = max(profile.definitions_version, profile.newest_definition_version())
         return report
 
-    # -- Zentrale Schnittstelle fuer MP-4/MP-5 --------------------------------------------------------------------
+    # -- Zentrale Schnittstelle fuer Generator und Pruefungen --------------------------------------------------------------------
     def machine_context(self, profile: Optional[MachineProfile], *, stat_ini: Optional[str] = None) -> "MachineContext":
         return build_machine_context(self, profile, stat_ini=stat_ini)
 
@@ -288,7 +294,7 @@ class MachineProfileManager:
 
 @dataclass(frozen=True)
 class MachineContext:
-    """Was die spaetere maschinenspezifische Pruefung (MP-4/MP-5) wissen muss. Kein Nachweis der Ausfuehrbarkeit eines NC-Programms.
+    """Was die spaetere maschinenspezifische Pruefung wissen muss. Kein Nachweis der Ausfuehrbarkeit eines NC-Programms.
 
     `basis`: `active_configuration` (eingebettet/gewaehlte INI erreichbar, Fingerprint verglichen), `profile_only` (Profil ohne erreichbare
     Konfiguration: gespeicherte/importierte Werte), `none` (kein Profil)."""
@@ -491,3 +497,39 @@ class ProfileEditSession:
             return False
         self.original = MachineProfile.from_dict(self.working.to_dict(), registry=self.working.registry)
         return True
+
+
+class StartupDialogLock:
+    """Prozessuebergreifende Sperre fuer das automatische Start-Popup.
+
+    Ursache des doppelten Dialogs beim eingebetteten Start: qtvcp instanziiert ein eingebettetes Panel in JEDEM qtvcp-Prozess mit
+    derselben INI (z. B. Handrad-Fenster per `loadusr qtvcp ...` in der HAL-Datei). Jeder Prozess oeffnete sein eigenes Popup; zwei
+    Speicherungen ergaben zwei Profile fuer denselben INI-Pfad ("Zuordnung nicht eindeutig"). Jetzt oeffnet nur der Prozess, der die
+    Sperre erhaelt, das Popup; die anderen laden das Profil ohne Dialog (nichts wird unterdrueckt, sie zeigen ihn nur nicht ein
+    zweites Mal). Die Sperre (flock) faellt beim Prozessende automatisch weg."""
+
+    def __init__(self, root: str):
+        self.path = os.path.join(root, ".startup-dialog.lock")
+        self._fd = None
+
+    def acquire(self) -> bool:
+        try:
+            import fcntl
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                return False
+            self._fd = fd
+            return True
+        except Exception:
+            return True          # ohne Sperrmoeglichkeit wie bisher verfahren (Dialog zeigen), nie Dialoge verschlucken
+
+    def release(self) -> None:
+        if self._fd is not None:
+            try:
+                os.close(self._fd)          # gibt die flock frei
+            finally:
+                self._fd = None

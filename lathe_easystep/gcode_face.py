@@ -19,7 +19,7 @@ FACE_EDGE_TYPE_INDEX = {"none": 0, "chamfer": 1, "radius": 2}
 
 def _reject_face_nose_outside_cutting_side(settings, tool_num: int, end_x: float, end_z: float) -> None:
     """Planen faehrt ohne Radiuskorrektur (G72/G70 auf die Planflaeche), der
-    Steuerpunkt liegt auf der Flaeche. Sicherheitsblock 2026-10-04: reicht
+    Steuerpunkt liegt auf der Flaeche. Reicht
     der Schneidenkreis in -Z ueber den Steuerpunkt hinaus, schneidet er die
     fertige Stirn um diesen Ueberstand an (Lage 6 r 0,4: 0,4 mm, bei Schruppen +
     Schlichten auch im Eilgang). Endet das Planen ueber stehendem Material
@@ -47,7 +47,7 @@ def _reject_face_nose_outside_cutting_side(settings, tool_num: int, end_x: float
 
 def _reject_face_start_inside_material(settings, tool_num: int, start_x: float, start_z: float,
                                        end_z: float) -> None:
-    """Planen mit Start-X innerhalb des Materials (2026-10-05, rs274): G72
+    """Planen mit Start-X innerhalb des Materials (rs274): G72
     stellt jedes Band im Eilgang axial auf X = start_x zu (Band darunter noch
     ungeschnitten), G70 faehrt im Eilgang von der Startebene auf die
     Planebene und LES danach radial auf XRA - beides ohne Radiuskorrektur.
@@ -80,7 +80,7 @@ def _reject_face_edge_below_face(settings, tool_num: int) -> None:
     """Planen erzeugt eine Planflaeche (Werkstueck auf der -Z-Seite). Reicht
     eine Schneidkante hinter die Spitze (-Z) oder liegt der Plattenkoerper in
     Schnittrichtung (-X), schneidet die Platte unter die Planebene bzw. faehrt
-    mit dem Koerper voraus - bei jeder Kantenlaenge (2026-10-09, Gegenfall Q8
+    mit dem Koerper voraus - bei jeder Kantenlaenge (Gegenfall Q8
     I240/J300: Kante schon in der Zustellung des Planzyklus im Rohteil). Kein
     sicherer Werkzeugweg: Ablehnung (`tool_geometry.edge_into_generated_surface`)."""
     info = ((settings or {}).get("tools") or {}).get(tool_num)
@@ -89,7 +89,7 @@ def _reject_face_edge_below_face(settings, tool_num: int) -> None:
     found = edge_into_generated_surface(info, True, facing=True)
     if found is None:
         return
-    # 19J: eine Warnung mit Bestaetigung - erkannt (I/J bekannt: `conflict`) oder nur aus dem Q-Sektor vermutet
+    # Eine Warnung mit Bestaetigung - erkannt (I/J bekannt: `conflict`) oder nur aus dem Q-Sektor vermutet
     # (I/J fehlen: nicht pruefbar)
     if found.get("known"):
         gate_unverified(settings, "message.face.tool_cuts_into_body", tool=tool_num, skipped=("face_edge_into_surface",),
@@ -193,9 +193,6 @@ def generate_face_gcode(
         except Exception:
             raise ValueError(f"Invalid float for '{key}': {v!r}")
 
-    def req_int(key: str) -> int:
-        return int(req_float(key))
-
     def opt_bool(key: str) -> bool:
         return bool(p.get(key, False))
 
@@ -239,14 +236,14 @@ def generate_face_gcode(
         raise ValueError("spindle must be >= 0")
     if pause_distance < 0.0:
         raise ValueError("pause_distance must be >= 0")
-    # SICHERHEITSFUND 2026-09-13: PLANEN-Schruppen nutzt ausschliesslich den
+    # PLANEN-Schruppen nutzt ausschliesslich den
     # G72-Zyklus (siehe unten) - es gibt keinen bewegungsbasierten Pfad, in
     # den eine Vorschub-Unterbrechung eingefuegt werden koennte. Bisher
     # wurde die Checkbox stillschweigend ignoriert: eine Subroutine-
     # Definition landete zwar im Programm, wurde aber nie aufgerufen (die
     # Pause hatte ueberhaupt keine Wirkung). Jetzt lauter Abbruch statt
-    # stiller Wirkungslosigkeit - konsistent mit LES-002 ("kein Schnitt"
-    # bricht hart ab statt still durchzulaufen).
+    # stiller Wirkungslosigkeit - konsistent mit der Regel, dass ein
+    # wirkungsloser Schritt hart abbricht statt still durchzulaufen.
     if mode in (0, 2) and pause_enabled and pause_distance > 0.0:
         raise ValueError(
             "PLANEN: Vorschub-Unterbrechung (Spanbruch) wird beim Schruppen "
@@ -269,7 +266,7 @@ def generate_face_gcode(
 
     profile = face_primitives(start_x, end_x, end_z, edge_type, edge_size)
     if any(pr["type"] == "arc" and primitive_arc_problem(pr["p1"], pr["p2"], pr["c"], pr["ccw"]) for pr in profile):
-        # Kantenradius im Bereich der NC-Aufloesung (2026-10-17, z. B. R0,001): als Bogen "Zero-radius arc". Die
+        # Kantenradius im Bereich der NC-Aufloesung (z. B. R0,001): als Bogen "Zero-radius arc". Die
         # Planradius-Kante ist immer die aeussere, konvexe Werkstueckecke - scharf bleibt nur Restmaterial stehen.
         profile = face_primitives(start_x, end_x, end_z, 0, 0.0)
         lines.append("(WARN: " + gcode_comment("gcode.comment.face_edge_radius_sharp", settings.get("lang"),
@@ -301,7 +298,7 @@ def generate_face_gcode(
         if "G70" in expansion:
             audit[line] = expansion["G70"]
 
-    # LES-022 (dritte Etappe): G70 endet nachweislich (rs274-Verifikation,
+    # G70 endet nachweislich (rs274-Verifikation,
     # siehe gcode_roughing.py) immer exakt am letzten Punkt der referenzierten
     # Kontur - hier (end_x, end_z), das Ende von `profile`. Ohne folgendes
     # G70 (reines Schruppen, mode 0) bleibt die Endposition des G72-Zyklus

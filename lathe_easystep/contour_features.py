@@ -92,7 +92,7 @@ def normalize_feature_type(value: object | None) -> str:
 
 
 def resolve_din_relief(feature: Dict[str, object]) -> Dict[str, object]:
-    """Normalisiert ein Konturmerkmal `din_relief` (Gewindegroesse, Seite, Lage). Die Freistichgeometrie kommt seit 19I-4
+    """Normalisiert ein Konturmerkmal `din_relief` (Gewindegroesse, Seite, Lage). Die Freistichgeometrie kommt
     ausschliesslich aus `din76_feature` (`contour_logic.contour_relief_spec`); hier werden keine Presetmasse mehr
     eingemischt."""
     feature = dict(feature or {})

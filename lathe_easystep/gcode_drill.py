@@ -20,7 +20,7 @@ DRILL_MODE_MAP: Dict[int, str] = {
 
 
 def _require_core_hole(settings: Dict[str, object], tap_end_z: float) -> None:
-    """Gewindebohren (G84) braucht ein Kernloch (2026-10-05). Eindeutig
+    """Gewindebohren (G84) braucht ein Kernloch. Eindeutig
     pruefbar ist nur: ist der Materialstand bekannt (XI oder erfasste
     Bohrungen/Innen-Schnitte), muss auf der Achse bis zur Gewindebohrtiefe
     (Ende des Gewindebohrers, wie G84 Z) ueberall eine Oeffnung nachgewiesen
@@ -63,7 +63,8 @@ def generate_drill_gcode(
     settings = settings or {}
     path = op.path or []
     if not path:
-        return []
+        # Eine vorgesehene Bohrung darf nicht kommentarlos entfallen (Skript-API ohne update_geometry)
+        raise LocalizedValueError("message.operation.geometry_missing", operation="DRILL")
     p = op.params
     validate_finite_data(p, "DRILL")
     validate_finite_data(path, "DRILL path")
@@ -74,8 +75,8 @@ def generate_drill_gcode(
     mode = resolve_drill_mode(p)
 
     if mode != "G84":
-        # Sicherheitsblock 2026-10-04: der Bohrdurchmesser des Steps geht in
-        # den Materialstand ein (F5) - spaetere Innen-Steps (Gewindestart,
+        # der Bohrdurchmesser des Steps geht in
+        # den Materialstand ein - spaetere Innen-Steps (Gewindestart,
         # Innen-Konturende) gelten danach als frei. Ist der Werkzeugdurchmesser
         # aus der Werkzeugtabelle bekannt und weicht ab, entstuende bei einem
         # zu gross eingetragenen Step-Durchmesser ein Eilgang ins Material.
@@ -83,11 +84,11 @@ def generate_drill_gcode(
         tool_radius, _ = tool_nose(settings, get_tool_number(p))
         step_diameter = float(p.get("diameter") or 0.0)
         if tool_radius > 1e-9 and step_diameter > 0.0 and abs(2.0 * tool_radius - step_diameter) > 0.01:
-            # 19J: bestaetigungspflichtige Werkzeugwarnung; der Materialstand rechnet danach mit dem kleineren der
+            # Bestaetigungspflichtige Werkzeugwarnung; der Materialstand rechnet danach mit dem kleineren der
             # beiden Durchmesser (`gcode_program`), damit spaetere Innen-Steps nie zu viel Freiraum annehmen
             gate_unverified(settings, "message.drill.diameter_differs", tool=get_tool_number(p),
                             skipped=("drill_diameter",), reason=REASON_CONFLICT,
-                            correction=("diameter", 2.0 * tool_radius),       # 19J-2: Bohr-Ø = Bohrer der Tabelle
+                            correction=("diameter", 2.0 * tool_radius),       # Bohr-Ø = Bohrer der Tabelle
                             tool_diameter=2.0 * tool_radius, diameter=step_diameter)
     if mode == "G84":
         _require_core_hole(settings, finite_float(path[-1][1], "DRILL depth_z"))
@@ -163,7 +164,7 @@ def generate_drill_gcode(
     if retract > safe_z:
         lines.append(f"G0 Z{safe_z:.3f}")
     lines.append("G18")
-    # LES-022 (dritte Etappe): der Bohrzyklus endet nachweislich (siehe
+    # Der Bohrzyklus endet nachweislich (siehe
     # Kommentar oben, per rs274 verifiziert) immer auf X{x_start}
     # Z{safe_z} - X bewegt sich in keinem Bohrmodus, Z kehrt ueber G80
     # zuverlaessig auf die Ruecklaufebene zurueck. Reale Endposition ist

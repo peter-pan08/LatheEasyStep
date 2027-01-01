@@ -13,7 +13,7 @@ from .tool_geometry_gate import REASON_CONFLICT, gate_unverified
 
 
 def _motion_state(settings: Dict[str, object] | None) -> MotionState:
-    """Get-or-create den zentralen Bewegungszustand (LES-022) auf `settings`.
+    """Get-or-create den zentralen Bewegungszustand auf `settings`.
 
     Viele Aufrufer (insbesondere Tests) reichen rohe, handgebaute Dicts ohne
     vorherige Initialisierung durch `generate_program_gcode()` durch - daher
@@ -30,7 +30,7 @@ def _motion_state(settings: Dict[str, object] | None) -> MotionState:
 
 
 def _spindle_state(settings: Dict[str, object] | None) -> SpindleState:
-    """Get-or-create den CSS-Modalzustand (LES-022) auf `settings`."""
+    """Get-or-create den CSS-Modalzustand auf `settings`."""
     if settings is None:
         return SpindleState()
     state = settings.get("_spindle")
@@ -48,7 +48,7 @@ def _safe_axis_value(
 ) -> Optional[float]:
     if not settings:
         return None
-    # Aufloesung zentral in gcode_utils.resolve_retract_plane (2026-10-05).
+    # Aufloesung zentral in gcode_utils.resolve_retract_plane.
     # X: "innen" heisst radial zur Bohrungswand hin (xi = vorhandener Innen-
     # durchmesser), das kehrt sich zwischen aussen/innen tatsaechlich um.
     # Z: die Werkzeugfreifahrt erfolgt bei Innen- UND Aussenbearbeitung immer
@@ -97,8 +97,8 @@ def validate_external_retract_clearance(settings: Dict[str, object] | None) -> N
     """Die AUSSEN-Rueckzugsebene (XRA/ZRA) darf nie innerhalb der Rohteil-
     Huellkurve liegen - anders als bei Innenbearbeitung (XRI/ZRI, das per
     Definition oft innerhalb der Huellkurve liegt, z. B. in einer bereits
-    vorhandenen Bohrung) gibt es dafuer keinen legitimen Fall (Nutzer-
-    entscheidung 2026-09-10). Diese Position wird u. a. fuer die
+    vorhandenen Bohrung) gibt es dafuer keinen legitimen Fall (bewusste
+    Festlegung). Diese Position wird u. a. fuer die
     Werkzeugwechsel-Positionierung genutzt (`append_tool_and_spindle()`),
     noch bevor irgendeine Operation beginnt - eine Rueckzugsebene im
     Rohteil wuerde diesen allerersten Eilgang direkt durchs Vollmaterial
@@ -161,7 +161,7 @@ def emit_safe_retract_for_op(
         z_max = max(zi, za)
         eps = 1e-6
         # X ist Durchmesser (G7): negatives X liegt jenseits der Drehachse im
-        # selben Rohteil (Planen ueber die Mitte, 2026-10-05).
+        # selben Rohteil (Planen ueber die Mitte).
         return (x_min - eps) <= abs(x) <= (x_max + eps) and (z_min - eps) <= z <= (z_max + eps)
 
     def _inside_chuck_nogo(pos: Optional[Tuple[float, float]]) -> bool:
@@ -269,7 +269,7 @@ def validate_chuck_segment(settings, start, end):
     if hi <= 0.0:
         # "Kein Futter" laesst die Felder auf 0/0/0 (UI-Vorgabe). Eine Zone
         # ohne positiven Durchmesser ist keine Sperrzone - bisher sperrte sie
-        # die Drehachse X0 und meldete jeden Abstich bis Mitte (Fund 2026-09-28).
+        # die Drehachse X0 und meldete jeden Abstich bis Mitte.
         return
     z_limit = values[2]
     za = float_or_none(settings.get("za"))
@@ -318,7 +318,7 @@ def validate_stock_segment(settings, start, end):
     z_lo, z_hi = sorted((zi, za))
     # X ist Durchmesser (G7): das Rohteil liegt auch jenseits der Drehachse
     # (negatives X, z. B. Planen ueber die Mitte) - gespiegelte Huellkurve
-    # (2026-10-05; bisher galt negatives X als ausserhalb).
+    # (bisher galt negatives X als ausserhalb).
     for box_lo, box_hi in ((x_lo, x_hi), (-x_hi, -x_lo)):
         if _segment_hits_box(start, end, (box_lo, box_hi), (z_lo, z_hi)):
             raise ValueError(f"Rohteil: Eilgang {start} -> {end} durchquert die Rohteil-Huellkurve.")
@@ -349,7 +349,7 @@ _Q_HALF_SECTOR_DEG = {1: 45.0, 2: 45.0, 3: 45.0, 4: 45.0, 5: 90.0, 6: 90.0, 7: 9
 
 
 def tool_rear_reach(tool_info: object) -> Optional[Dict[str, float]]:
-    """Reicht die Schneidplatte hinter die Spitze (zur -Z-Seite, 2026-10-08)?
+    """Reicht die Schneidplatte hinter die Spitze (zur -Z-Seite)?
 
     Mit I/J: die Kante mit dem groessten -Z-Anteil k = -cos(Winkel) > 0
     (z. B. neutrale Innenplatte I240/J300: k = 0,5 - die Plattenecke liegt
@@ -377,7 +377,7 @@ def tool_rear_reach(tool_info: object) -> Optional[Dict[str, float]]:
 
 
 def external_rear_reach(tool_info: object) -> Optional[Dict[str, float]]:
-    """`tool_rear_reach` fuer Aussenwerkzeuge (2026-10-09): ohne gueltiges I/J
+    """`tool_rear_reach` fuer Aussenwerkzeuge: ohne gueltiges I/J
     UND ohne eingetragene Schneidenlage Q (1-8) gibt es keine Grundlage fuer
     eine Aussage - das Werkzeug bleibt wie bisher unveraendert (Innen gilt
     dagegen konservativ k = 1, siehe `tool_rear_reach`). Reine Tabellen-
@@ -472,7 +472,7 @@ def external_rear_free_length(settings: Dict[str, object] | None, tool_info: obj
 
 
 class _RemainingStock:
-    """Restmaterial der Aussenbearbeitung (obere Schranke, 2026-10-09): Rohteil
+    """Restmaterial der Aussenbearbeitung (obere Schranke): Rohteil
     abzueglich der Vorschubwege der bisherigen Aussen-Steps. Ein Schnitt der
     Spitze bei (r, z) raeumt - wie im Pruefmodell der Verfahrwege - alles weiter
     aussen und weiter vorn (z' >= z) ab. Z-Raster, Praefix-Minimum ueber einen
@@ -561,7 +561,7 @@ def _step_segments(lines: List[str], start: Optional[Tuple[float, float]]):
 def external_step_audit(op_lines: List[str], settings: Dict[str, object] | None, tool_num: int,
                         start: Optional[Tuple[float, float]] = None,
                         face_end: Optional[Tuple[float, float]] = None) -> Optional[str]:
-    """Aussen-Step mit Schneidkante hinter der Spitze (2026-10-09): fuehrt den
+    """Aussen-Step mit Schneidkante hinter der Spitze: fuehrt den
     Restmaterialstand mit (`_RemainingStock`, Vorschubwege jedes Aussen-Steps)
     und wertet die ausgegebenen Eilgaenge des Werkzeugs gegen ihn aus. Liefert
     die Warnzeile mit der Kantenlaenge, bis zu der sie nachweislich frei sind
@@ -584,7 +584,7 @@ def external_step_audit(op_lines: List[str], settings: Dict[str, object] | None,
         if re.match(r"\s*G43\b", line):
             op_lines, start = op_lines[index + 1:], None
             break
-    # Zyklusbewegungen (2026-10-09): G72/G70 des Planens fuehrt der Generator
+    # Zyklusbewegungen: G72/G70 des Planens fuehrt der Generator
     # als G0/G1 mit (`_cycle_audit_expansion`, Muster per rs274 belegt) - sie
     # gehoeren zu den Eilgaengen dieses Steps. Bleibt ein Zyklus ohne diese
     # Bewegungen, kann die Kante dort nicht beurteilt werden: dann keine
@@ -597,7 +597,7 @@ def external_step_audit(op_lines: List[str], settings: Dict[str, object] | None,
             audited.extend(expansion[text])
             continue
         if checked and re.match(r"G7[0-6](\.\d)?\b|G8[0-9](\.\d)?\b", text):
-            # 19J: EINE Werkzeugwarnung - Kante hinter der Spitze aus I/J bekannt (Zyklus vom Pruefmodell nicht
+            # EINE Werkzeugwarnung - Kante hinter der Spitze aus I/J bekannt (Zyklus vom Pruefmodell nicht
             # nachrechenbar) oder nur aus Q vermutet. Mit Bestaetigung bleiben die Zyklus-Eilgaenge ungeprueft, alle
             # uebrigen Eilgaenge des Steps werden weiter ausgewertet.
             gate_unverified(settings, "message.program.rear_edge_cycle_unchecked", tool=tool_num,
@@ -715,7 +715,7 @@ def _rear_reach_warning(settings: Dict[str, object], reach: Dict[str, float], z_
 
 def internal_entry(lines: List[str], settings: Dict[str, object] | None, x_target: float, z_target: float,
                    current: Optional[Tuple[Optional[float], Optional[float]]]) -> bool:
-    """Einfahrt eines Innenwerkzeugs in die Bohrung (2026-10-08).
+    """Einfahrt eines Innenwerkzeugs in die Bohrung.
 
     Bisher: axial auf die Ziel-Z (ZRI, SC vor der Stirn) und dort radial
     ueber die ganze Stirnflaeche auf XRI. Reicht die Platte hinter die Spitze
@@ -848,14 +848,14 @@ def append_tool_and_spindle(
                     # Position zurueckgezogen (haeufigster Fall: Aussen- auf
                     # Aussen-Operation mit demselben XRA/ZRA) - ein erneuter
                     # G0 auf denselben Wert waere eine bedeutungslose
-                    # Nullbewegung. Der zentrale Bewegungszustand (LES-022)
+                    # Nullbewegung. Der zentrale Bewegungszustand
                     # haelt fest, WELCHE Position zuletzt tatsaechlich
                     # erreicht wurde (Innen- und Aussen-Sicherheitspositionen
                     # koennen sich unterscheiden, ein reines Flag reicht
                     # nicht).
                     already_here = _motion_state(settings).at(x_safe, z_safe)
                     # Ausfahrt eines Innenwerkzeugs mit Kante hinter der Spitze
-                    # (2026-10-08): steht es noch auf XRI, quert es die Stirn
+                    # Steht es noch auf XRI, quert es die Stirn
                     # wie bei der Einfahrt in der freiesten bekannten Hoehe.
                     state = _motion_state(settings)
                     xri_abs = resolve_internal_safe_x(settings)
@@ -877,7 +877,7 @@ def append_tool_and_spindle(
                 lines.append("M9")
                 lines.extend(toolchange_lines)
             lines.append(f"T{tool_num:02d} M6")
-            # LES-Audit 2026-09-23 (Werkzeugoffset): laut installierter
+            # Laut installierter
             # LinuxCNC-Dokumentation (docs/src/lathe/lathe-user.adoc,
             # docs/src/gcode/g-code.adoc "G43 Tool Length Offset") aktiviert
             # weder Tn noch M6 den Werkzeugoffset aus der Tooltable - das
@@ -891,7 +891,7 @@ def append_tool_and_spindle(
                 safe = get_safe_position(settings)
                 if safe:
                     x_safe, z_safe = safe
-                    # Anfahrt nach dem Wechsel (2026-10-05): liegt die Innen-
+                    # Anfahrt nach dem Wechsel: liegt die Innen-
                     # Rueckzugsebene hinter der Rohteil-Stirn (ZRI in einer
                     # vorhandenen Ansenkung/Bohrung), fuehrte der schraege
                     # Eilgang vom Wechselpunkt dorthin je nach XT/ZT durch das
@@ -901,7 +901,7 @@ def append_tool_and_spindle(
                     za = float_or_none(settings.get("za"))
                     internal_mode = str(settings.get("_active_retract_mode", "") or "").strip().lower() == "internal"
                     outer = get_safe_position_for_mode(settings, internal=False) if internal_mode else None
-                    # Innenwerkzeug mit Kante hinter der Spitze (2026-10-08):
+                    # Innenwerkzeug mit Kante hinter der Spitze:
                     # radial in Werkzeugwechsel-Hoehe, dann axial (internal_entry).
                     after_change = None
                     if _toolchange_position_is_les(settings):
@@ -1121,7 +1121,7 @@ def append_initial_tool_check(
         lines.append("M1")
     lines.extend(("M5", "M9", *toolchange_lines, f"T{tool_num:02d} M6"))
     lines.append("o<les_first_tool> endif")
-    # LES-Audit 2026-09-23 (Werkzeugoffset): unbedingt ausserhalb des
+    # Unbedingt ausserhalb des
     # if/endif, nicht nur im Wechsel-Zweig - #<_current_tool> == n am
     # Programmstart (der "kein Wechsel noetig"-Zweig) garantiert NICHT, dass
     # der passende Werkzeugoffset bereits aktiv ist (z. B. nach einem
@@ -1147,7 +1147,7 @@ def get_approach_warnings(settings: Dict[str, object] | None, start_pos: Tuple[f
         z_min = min(zi, za)
         z_max = max(zi, za)
         if z_min - 1e-6 <= z <= z_max + 1e-6:
-            # F5 (Praxis-Audit 2026-10-02): nicht das Rohteil-Rechteck, sondern
+            # Nicht das Rohteil-Rechteck, sondern
             # der bekannte Materialstand (Schruppen/Schlichten/Einstiche,
             # Bohrung, Planen) entscheidet. Eine Bohrung ist nach dem Bohren
             # kein Rohteil mehr; die rein rechteckige Heuristik meldete sie

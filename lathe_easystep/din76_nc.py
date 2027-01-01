@@ -1,4 +1,4 @@
-"""NC-Uebersetzung der DIN-76-Freistichkontur (Aufgabe 19H-1, 2026-10-20).
+"""NC-Uebersetzung der DIN-76-Freistichkontur.
 
 Isoliertes, Qt-freies Modul - nicht mit dem Generator verbunden. Es uebersetzt nur die Linien und Kreisboegen von
 `din76_undercut.Din76Undercut` in G1/G2/G3-Zeilen und prueft Geometrie vor und nach der NC-Rundung. Es erzeugt weder
@@ -18,7 +18,7 @@ Konventionen (wie der produktive Generator, `gcode_roughing.py`; Programmkopf `G
 - Bogenpruefung mit den AUSGEGEBENEN Werten ueber `nc_arc.emitted_arc_problem` (gemessene rs274-Grenzen: Zero-radius
   arc, Radiusabweichung, umgeschlagener Bogen gegen den Sollbogen) - dieselbe Pruefung wie das Netz des Generators
   (`nc_arc.first_invalid_arc`), hier zusaetzlich ueber die ganze Kette.
-- `check` (19H-4) prueft den NC-Text ausdruecklich je Element gegen die Normkontur: tatsaechliche Endpunkte (nicht auf
+- `check` prueft den NC-Text ausdruecklich je Element gegen die Normkontur: tatsaechliche Endpunkte (nicht auf
   den Sollkreis projiziert), Mittelpunkt, Start- und Endradius, Drehsinn und den Bewegungswinkel so, wie LinuxCNC ihn
   bildet (`interpreter_sweep`: gleiche Start-/Endrichtung -> Vollkreis). Die Abtastung (`max_deviation`) kommt nur
   zusaetzlich hinzu - sie ist eine numerische Naeherung, kein Beweis der groessten Abweichung.

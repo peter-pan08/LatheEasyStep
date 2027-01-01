@@ -35,7 +35,7 @@ class PreviewView:
 
     @staticmethod
     def _set_language(widget, lang) -> None:
-        # ID-only-Vollaudit 2026-09-21: die Canvas-Beschriftung (Legende,
+        # Die Canvas-Beschriftung (Legende,
         # Warnungsbox, Schnitt-/Vorderansicht-Labels) braucht die aktuelle
         # Sprache bei jedem Neuzeichnen, siehe ViewState.language.
         if hasattr(widget, "language"):
@@ -74,6 +74,10 @@ class PreviewView:
                 pass
 
         preview_slice = handler.preview_slice
+        if preview_slice is not None:
+            # Die Sprache auch dann setzen, wenn die Schnittansicht gerade verborgen ist - sonst zeigt sie nach dem Einschalten
+            # die Beschriftung der zuletzt sichtbaren Sprache (deutsche Stirnansicht-Texte in der englischen Oberflaeche)
+            self._set_language(preview_slice, lang)
         if preview_slice is not None and getattr(preview_slice, "isVisible", lambda: False)():
             try:
                 preview_slice.set_view_mode("front")

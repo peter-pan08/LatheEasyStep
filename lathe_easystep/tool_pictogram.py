@@ -25,9 +25,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from .tool_geometry import _ORIENTATION_HALF_SECTOR_DEG as _HALF_SECTOR_DEG
 from .tool_geometry import ORIENTATION_CENTER_DEG, insert_wedge
-from .tool_holder_codes import (  # noqa: F401  (Re-Export: bisherige Importpfade bleiben gueltig)
-    HOLDER_TYPES, HolderDesignation, HolderType, mask_holder_codes, parse_holder_designations,
-)
+from .tool_holder_codes import HOLDER_TYPES, HolderDesignation, mask_holder_codes, parse_holder_designations  # noqa: F401  (HOLDER_TYPES: Re-Export fuer die Pictogramm-API)
 
 # Geometriestatus: "wedge" = Keil aus I/J+Q gesichert, "inconsistent" = I/J
 # vorhanden, passen aber nicht zu Q, "unknown" = keine (auswertbaren) I/J.
@@ -508,8 +506,6 @@ def build_tool_pictogram(tool, profile: dict | None = None) -> ToolPictogram:
 # gekennzeichneter Nennwert (gestrichelt) bzw. mit Bruchmarken gekuerzt.
 _NOMINAL_EDGE_MM = 8.0
 _HOLDER_LENGTH_MM = 14.0
-_BAR_LENGTH_MM = 16.0
-_NOMINAL_BAR_MM = 6.0  # Bohrstangendurchmesser: nicht in den Werkzeugdaten, Nennwert
 _AXIS_TOL = 0.17  # sin/cos darunter: Richtung nicht aus Q ableitbar -> Konvention (+X bzw. +Z)
 
 Rect = Tuple[float, float, float, float]  # (x0, y0, x1, y1), x = Z, y = X
@@ -571,38 +567,6 @@ def holder_rects(points: Sequence[Tuple[float, float]], axis: str, sign: int, sh
     return [_rect(a0, s0, a1, s1) if axis == "Z" else _rect(s0, a0, s1, a1)]
 
 
-def _bar_rects(points, sign, width=None, length=_BAR_LENGTH_MM, start_frac=0.35, protrusion=None):
-    """Bohrstange parallel Z am vorderen Ende der Platte. Breite ist ein
-    Nennwert (Stangendurchmesser steht nicht in den Werkzeugdaten); die Stange
-    ist mit Bruchmarken gekuerzt. Ohne `protrusion` liegt die Stange mittig zur
-    Platte, sonst steht die Schneidenseite der Platte um `protrusion` ueber."""
-    x0, y0, x1, y1 = _bbox(points)
-    width = width or _NOMINAL_BAR_MM
-    if protrusion is None:
-        mid_y = (y0 + y1) / 2.0
-        ys = (mid_y - width / 2.0, mid_y + width / 2.0)
-    elif (y0 + y1) / 2.0 < 0:  # Platte liegt unterhalb der Spitze
-        ys = (y1 - protrusion - width, y1 - protrusion)
-    else:
-        ys = (y0 + protrusion, y0 + protrusion + width)
-    start = x0 + start_frac * (x1 - x0) if sign > 0 else x1 - start_frac * (x1 - x0)
-    end = start + sign * length
-    return _rect(start, ys[0], end, ys[1]), ys, end
-
-
-def _block_behind(points, axis, sign, width, protrusion, length=_HOLDER_LENGTH_MM):
-    """Halterblock aus X (oder Z) hinter einer Platte: Stirnflaeche liegt
-    `protrusion` hinter der Schneidenspitze, Breite mittig zur Platte."""
-    x0, y0, x1, y1 = _bbox(points)
-    if axis == "X":
-        c = (x0 + x1) / 2.0
-        face = y0 + protrusion if sign > 0 else y1 - protrusion
-        return _rect(c - width / 2, face, c + width / 2, face + sign * length)
-    c = (y0 + y1) / 2.0
-    face = x0 + protrusion if sign > 0 else x1 - protrusion
-    return _rect(face, c - width / 2, face + sign * length, c + width / 2)
-
-
 def groove_corner_outline(width_mm: float, length_mm: float, body_ysign: int,
                          radius_mm: Optional[float]) -> List[Tuple[float, float]]:
     """Rechteckige Stechplatte (Inventor-Vereinfachung). Bezugspunkt = Z--Schneidenecke im Ursprung,
@@ -646,12 +610,6 @@ def _centroid(points):
     return (sum(p[0] for p in points) / len(points), sum(p[1] for p in points) / len(points))
 
 
-def _rotate(points, deg):
-    r = math.radians(deg)
-    c, s_ = math.cos(r), math.sin(r)
-    return [(x * c - y * s_, x * s_ + y * c) for x, y in points]
-
-
 # --- Feste Einbaulage der Gewindeplatten T8/T9 (Inventor-Referenzbilder) -------------------
 # Die Plattenlage im Halter ist eine FESTE Vorlage je Bauform und haengt weder von I/J noch von Q
 # ab. Relativgeometrie aus den Inventor-Screenshots (Einheit = Plattenseite s, nominal 7 mm):
@@ -689,7 +647,6 @@ THREAD_PLATE_TEMPLATES = {
 _THREAD_SIDE_MM = 7.0  # Plattenseite: Nennwert
 _THREAD_HOLDER_LENGTH_MM = 13.0
 _THREAD_BAR_LENGTH_MM = 17.0
-_THREAD_TIP_FREE = {"external": 0.094, "internal": 0.106}  # Spitze steht um so viel s ueber den Halter
 
 
 def thread_template_geometry(side: str) -> dict:

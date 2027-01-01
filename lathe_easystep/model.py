@@ -56,7 +56,6 @@ class ProgramModel:
         gcode_generator: Callable[[List[Operation], Dict[str, object]], List[str]] | None = None,
     ):
         self.operations: List[Operation] = []
-        self.spindle_speed_max: float = 0.0
         self.program_settings: Dict[str, object] = {"emit_line_numbers": False}
         self._geometry_builders = geometry_builders
         self._gcode_generator = gcode_generator

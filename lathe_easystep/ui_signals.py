@@ -82,7 +82,7 @@ _GLOBAL_FORM_WIDGET_NAMES = (
     "program_zi", "program_zb", "program_xra", "program_xri", "program_zra", "program_zri",
     "program_w", "program_l", "program_n", "program_sw", "program_xt", "program_zt",
     "program_sc", "program_chuck_x_min", "program_chuck_x_max", "program_chuck_z_limit",
-    "program_spindle_max_rpm", "program_park_x", "program_park_z", "program_s1", "program_s3",
+    "program_spindle_max_rpm", "program_park_x", "program_park_z", "program_s3",
     "program_xra_absolute", "program_xri_absolute", "program_zra_absolute",
     "program_zri_absolute", "program_xt_absolute", "program_zt_absolute",
     "program_has_subspindle", "program_park_sequential", "program_optional_stop_toolchange",
@@ -91,7 +91,7 @@ _GLOBAL_FORM_WIDGET_NAMES = (
 
 
 def _resolve_global_form_widgets(handler) -> None:
-    """Fund 2026-09-28: `bootstrap_widget_refs()` laeuft, bevor der
+    """`bootstrap_widget_refs()` laeuft, bevor der
     Programm-Reiter (Split-UI) geladen ist; die `program_*`-Attribute waren
     beim Verbinden deshalb `None` und wurden erst spaeter lazy in
     `collect_program_header()` gesetzt. Im echten Panel hatten Rohteil-,
@@ -121,7 +121,7 @@ def _resolve_global_form_widgets(handler) -> None:
 def _global_change_relay(handler, widget):
     """`HandlerClass` ist kein QObject und hat kein `sender()`; ohne Absender
     wendete `handle_global_change()` weder das Maschinenprofil an noch
-    markierte es Programmkopf-Aenderungen als ungespeichert (Fund 2026-09-28).
+    markierte es Programmkopf-Aenderungen als ungespeichert.
     Der Absender wird deshalb explizit mitgegeben."""
     def _relay(*_args):
         previous = getattr(handler, "_global_change_sender", None)
@@ -176,7 +176,6 @@ def connect_global_form_signals(handler) -> None:
         getattr(handler, "program_spindle_max_rpm", None),
         getattr(handler, "program_park_x", None),
         getattr(handler, "program_park_z", None),
-        getattr(handler, "program_s1", None),
         getattr(handler, "program_s3", None),
     ):
         if widget and widget not in handler._connected_global_widgets and hasattr(widget, "valueChanged"):
@@ -248,6 +247,8 @@ def connect_mode_visibility_signals(handler) -> None:
     except Exception:
         pass
     try:
+        if getattr(handler, "drill_mode", None) is None:
+            handler.drill_mode = handler._get_widget_by_name("drill_mode")      # Auch ohne qtvcp-`w` auffindbar
         if getattr(handler, "drill_mode", None) and not getattr(handler, "_drill_mode_visibility_connected", False):
             handler.drill_mode.currentIndexChanged.connect(lambda *_: handler._update_drill_visibility())
             handler._drill_mode_visibility_connected = True
@@ -258,7 +259,7 @@ def connect_mode_visibility_signals(handler) -> None:
 def connect_contour_signals(handler) -> None:
     """Verbindet Kontur-Reiter-Widgets genau einmal.
 
-    Fund 2026-09-28: diese Verbindungen lagen bis dahin ausschliesslich in
+    Diese Verbindungen lagen bis dahin ausschliesslich in
     `_apply_thread_tooltips()`/`_apply_groove_tooltips()`, die seit Juli 2026
     nirgends mehr aufgerufen werden - im echten Panel waren "Segment +/-",
     Zeile hoch/runter, Tabellen-Edits, Start X/Z, Konturname und die
@@ -327,7 +328,7 @@ def connect_list_ops_signals(handler) -> None:
         handler._list_ops_activate_connected = False
         handler._list_ops_signal_widget = widget
 
-    # Anwenderpruefung 2026-09-29: ohne ausgewaehlte Zeile (Formular =
+    # Ohne ausgewaehlte Zeile (Formular =
     # Entwurf fuer einen neuen Step) setzt eine QListWidget beim Erhalt des
     # Fokus per Fokuskette (z. B. wenn der Reiter mit dem fokussierten
     # Eingabefeld ausgeblendet wird) selbst Zeile 0 als aktuell - das waehlte
@@ -384,7 +385,7 @@ def connect_core_signals(handler) -> None:
     if handler.tab_params and not getattr(handler, "_tab_params_connected", False):
         handler.tab_params.currentChanged.connect(handler._handle_tab_changed)
         handler._tab_params_connected = True
-    # Befund 2026-10-01 (Real-Qt-Panel): die Reiter-Widgets sind beim
+    # die Reiter-Widgets sind beim
     # Verbinden nicht immer als Attribut gebunden (None) - dann blieb der
     # Moduswechsel ohne Sichtbarkeitsaktualisierung. Wie bei "Hinterschnitt
     # erlauben" ueber die Namenssuche.
@@ -406,7 +407,7 @@ def connect_core_signals(handler) -> None:
     ):
         allow_box.toggled.connect(lambda _checked: handler._update_parting_mode_visibility())
         handler._parting_allow_undercut_connected = True
-    # Funktionsaudit 2026-09-29: die Einstich-Reiter-Logik (Abstich-Felder,
+    # Die Einstich-Reiter-Logik (Abstich-Felder,
     # Werkzeugbreite, Z-Beschriftung, Lage-/Bezugsbild) wurde nur ueber
     # "Vorlage laden" eingerichtet; im normalen Start brach
     # update_groove_tab_ui() mangels gebundener Widgets still ab.

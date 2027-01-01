@@ -48,3 +48,38 @@ def tab_label(handler, op_type: str | None) -> str:
 
 
 __all__ = ["current_language", "populate_combo", "tab_label", "translate"]
+
+
+class StatusNotice(str):
+    """Statusmeldung, die ihren Uebersetzungsschluessel behaelt: nach einem Sprachwechsel wird sie in der neuen Sprache neu
+    erzeugt, statt als Rest der alten Sprache neben dem neu uebersetzten Rest der Zeile zu stehen. Verhaelt sich sonst wie ein str."""
+    key: str = ""
+    params: dict = {}
+
+    def __new__(cls, text, key="", params=None):
+        obj = super().__new__(cls, text)
+        obj.key = key
+        obj.params = dict(params or {})
+        return obj
+
+    def __deepcopy__(self, memo):
+        return StatusNotice(str(self), self.key, self.params)
+
+    def render(self, lang: str) -> str:
+        if not self.key:
+            return str(self)
+        try:
+            return TRANSLATIONS.tr(self.key, lang).format(**self.params)
+        except Exception:
+            return str(self)
+
+
+def status_notice(handler, key: str, **params) -> StatusNotice:
+    """Meldung in der aktuellen Sprache mit Schluessel/Parametern fuer spaeteres Neurendern (siehe StatusNotice)."""
+    lang = current_language(handler)
+    text = TRANSLATIONS.tr(key, lang)
+    try:
+        text = text.format(**params)
+    except Exception:
+        pass
+    return StatusNotice(text, key, params)

@@ -1,4 +1,4 @@
-"""Maschinenprofil-Popup und Panel-Anbindung (LES-055, MP-6). Die Fachlogik liegt in `machine_manager` (Qt-frei);
+"""Maschinenprofil-Popup und Panel-Anbindung. Die Fachlogik liegt in `machine_manager` (Qt-frei);
 dieses Modul stellt nur die Oberflaeche dar und verdrahtet sie mit dem Panel.
 
 * `MachineProfileDialog`: gruppierte, aus `REGISTRY` erzeugte Parametertabelle (keine fest verdrahteten Zeilen - neue
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence
 
 from qtpy import QtCore, QtGui, QtWidgets
 
@@ -995,9 +995,9 @@ def _known_ids(manager) -> List[str]:
 
 
 def current_machine_limits(handler):
-    """Wirksame Maschinengrenzen fuer die Pruefung (20E): aus dem aktiven bzw. dem Projekt zugeordneten Profil ueber
+    """Wirksame Maschinengrenzen fuer die Pruefung: aus dem aktiven bzw. dem Projekt zugeordneten Profil ueber
     `MachineProfileManager.machine_context()`. `None`, solange das Profilsystem in diesem Panel nicht aktiv ist (z. B. Tests ohne
-    Maschinenprofil) - dann bleibt die Erzeugung wie vor 20E. Ein aktives System ohne Profil liefert `MachineLimits.unknown()`."""
+    Maschinenprofil) - dann laeuft die Erzeugung ohne Maschinenpruefung. Ein aktives System ohne Profil liefert `MachineLimits.unknown()`."""
     from .machine_limits import MachineLimits
     forced = getattr(handler, "_machine_limits_override", None)
     if forced is not None:
@@ -1013,9 +1013,41 @@ def current_machine_limits(handler):
         return MachineLimits.unknown()
 
 
+_IDENTITY_3X3 = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+
+
+def _is_rotated(stat) -> bool:
+    """Koordinatensystem gedreht (G10 L2 R, G68)? `rotation_xy` ist ein Winkel (Grad); `g68_rotation` ist in LinuxCNC 2.10 eine
+    3x3-Drehmatrix (Einheitsmatrix = nicht gedreht), in aelteren Staenden ein Skalar. Vorher scheiterte `float(<Matrix>)`, der Fehler
+    wurde verschluckt und der Werkstuecknullpunkt galt immer als unbekannt. Unlesbare Werte gelten vorsichtig als gedreht."""
+    try:
+        if abs(float(getattr(stat, "rotation_xy", 0.0) or 0.0)) > 1e-9:
+            return True
+        value = getattr(stat, "g68_rotation", 0.0)
+        if value is None:
+            return False
+        if isinstance(value, (tuple, list)):
+            numbers = [float(v) for v in value]
+            if len(numbers) == 9:
+                return any(abs(a - b) > 1e-9 for a, b in zip(numbers, _IDENTITY_3X3))
+            return any(abs(v) > 1e-9 for v in numbers)
+        return abs(float(value or 0.0)) > 1e-9
+    except Exception:
+        return True
+
+
 def current_work_offsets(handler) -> Dict[str, float]:
-    """Werkstuecknullpunkt G54 (radial X, Z) aus dem Maschinenzustand; leer, wenn unbekannt (anderes Koordinatensystem aktiv,
-    kein LinuxCNC-Zugriff). Nur Lesen. Die Werkzeugtabelle liest die Generatorschicht selbst aus den Programmeinstellungen."""
+    """Werkstuecknullpunkt G54 (radial X, Z) aus dem Maschinenzustand; leer, wenn unbekannt. Nur Lesen.
+
+    Die Python-Schnittstelle `linuxcnc.stat` liefert nur das AKTIVE Koordinatensystem (`g5x_index`, `g5x_offset`), `g92_offset`
+    (aktives G92) und Drehungen (`rotation_xy`, `g68_rotation`); die gespeicherten Offsets von G55-G59.3 stehen nur in der
+    Parameterdatei (beim Beenden bzw. Programmende geschrieben, daher nicht zuverlaessig aktuell) und werden NICHT gelesen. Deshalb:
+
+    * G54 aktiv: Offset = G54 + aktives G92 (ein aktives G92 wird beruecksichtigt);
+    * gedrehtes Koordinatensystem (G10 L2 R / G68): Offset nicht einfach additiv -> unbekannt;
+    * anderes Koordinatensystem aktiv: unbekannt (die Maschinenpruefung meldet das als nicht pruefbar).
+
+    Die Werkzeugtabelle liest die Generatorschicht selbst aus den Programmeinstellungen."""
     forced = getattr(handler, "_work_offsets_override", None)
     if forced is not None:
         return dict(forced)
@@ -1026,8 +1058,11 @@ def current_work_offsets(handler) -> Dict[str, float]:
         stat.poll()
         if int(getattr(stat, "g5x_index", 0)) != 1:
             return {}
+        if _is_rotated(stat):
+            return {}
         offset = stat.g5x_offset
-        return {"work_offset_x": float(offset[0]), "work_offset_z": float(offset[2])}
+        shift = getattr(stat, "g92_offset", None) or (0.0,) * 9
+        return {"work_offset_x": float(offset[0]) + float(shift[0]), "work_offset_z": float(offset[2]) + float(shift[2])}
     except Exception:
         return {}
 
@@ -1046,10 +1081,6 @@ def update_project_status(handler) -> None:
     except Exception:
         handler._machine_project_status = None
     refresh_machine_status(handler)
-
-
-def current_machine_ref(handler) -> Optional[Dict[str, object]]:
-    return getattr(handler, "_machine_ref", None)
 
 
 def assign_machine_to_project(handler, profile: MachineProfile) -> None:
@@ -1094,10 +1125,10 @@ def on_project_loaded(handler, program_data) -> None:
 
 
 def machine_event(handler, reason: str) -> Optional[str]:
-    """Ereignisbezogene Profilaktualisierung (MP-8): bei einem Ereignis (Projekt geladen, ...) wird nur geprueft, ob das Profil noch zur
+    """Ereignisbezogene Profilaktualisierung: bei einem Ereignis (Projekt geladen, ...) wird nur geprueft, ob das Profil noch zur
     aktiven Konfiguration passt - keine Dauerueberwachung, kein Start/Stopp von LinuxCNC. Laeuft gerade ein NC-Programm, wird nichts
     geoeffnet oder geaendert (`handler._machine_deferred` merkt sich den Bedarf bis zum naechsten Ereignis). Derselbe Anlass oeffnet das
-    Popup pro Sitzung nur einmal. Rueckgabe: `deferred`, die Aktion der Start-Entscheidung oder `None` (Profilsystem inaktiv/Fehler)."""
+    Popup pro Panelstart nur einmal. Rueckgabe: `deferred`, die Aktion der Start-Entscheidung oder `None` (Profilsystem inaktiv/Fehler)."""
     if getattr(handler, "_machine_manager", None) is None or not getattr(handler, "_machine_state", ""):
         return None
     try:
@@ -1154,7 +1185,18 @@ def startup_machine_profile(handler, *, force: bool = False) -> Optional[mm.Star
         handler._machine_decision = decision
         update_project_status(handler)
         if decision.action == "open_dialog":
-            open_machine_profile_dialog(handler, decision)
+            lock = mm.StartupDialogLock(str(getattr(manager.store, "root", "") or ""))
+            if lock.acquire():
+                try:
+                    open_machine_profile_dialog(handler, decision)
+                finally:
+                    lock.release()
+            else:
+                decision.action = "defer"          # ein anderer Prozess zeigt das Popup bereits
+                try:
+                    handler._log("[LatheEasyStep] machine profile dialog already open in another process - not shown twice", level="info")
+                except Exception:
+                    pass
         return decision
     except Exception as exc:        # das Panel muss auch ohne Maschinenprofil nutzbar bleiben
         try:

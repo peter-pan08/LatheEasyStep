@@ -1,4 +1,4 @@
-"""Anzeige und Bestaetigung der Maschinenpruefung (20E). Rein darstellend: die Bewertung liegt in `machine_limits`.
+"""Anzeige und Bestaetigung der Maschinenpruefung. Rein darstellend: die Bewertung liegt in `machine_limits`.
 
 Ein Dialog je Erzeugung fasst die nicht durchfuehrbaren Pruefungen zusammen (Entwurf). Die Bestaetigung gilt nur fuer genau diesen
 Pruefstand (Signatur des Berichts), wird nirgends gespeichert und nie automatisch erteilt: Standard und Escape ist "Abbrechen".
@@ -9,7 +9,7 @@ from typing import List
 
 from qtpy import QtWidgets
 
-from .machine_limits import DRAFT_SEVERITIES, SEV_UNCERTAIN, SEV_WARNING, Finding, MachineReport, resolve_tokens
+from .machine_limits import SEV_WARNING, Finding, MachineReport, resolve_tokens
 from .ui_helpers import translate as _tr
 
 
@@ -80,7 +80,7 @@ def step_notice(handler, findings: List[Finding]) -> str:
 
 
 def check_step(handler, index: int) -> str:
-    """Leichte Pruefung eines einzelnen Schritts beim Anlegen/Aendern (20E): Hinweis in der Statuszeile, nie ein Dialog, nie eine
+    """Leichte Pruefung eines einzelnen Schritts beim Anlegen/Aendern: Hinweis in der Statuszeile, nie ein Dialog, nie eine
     Aenderung der Eingaben. Grenzen werden kurz zwischengespeichert (kein INI-Zugriff je Tastendruck)."""
     import time
     from .machine_limits import check_operations

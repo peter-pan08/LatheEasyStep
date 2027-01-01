@@ -1,4 +1,4 @@
-"""G76-Bewegungen wie im LinuxCNC-Interpreter und ihre Pruefung gegen den Materialstand (Aufgabe 18J, 2026-10-18).
+"""G76-Bewegungen wie im LinuxCNC-Interpreter und ihre Pruefung gegen den Materialstand.
 
 `g76_moves` bildet `Interp::convert_threading_cycle` / `threading_pass` (src/emc/rs274ngc/interp_convert.cc, lokal
 unter /usr/src/linuxcnc-master) nach; die Tests vergleichen jede Bewegung mit der kanonischen Ausgabe des lokalen
@@ -139,7 +139,7 @@ def tool_polygon(shape: Dict[str, object], internal: bool, z_dir: float, top: Op
     """Nachweisbare Schneide relativ zum Steuerpunkt in (z, y): Schneidenkreis (Mittelpunkt nach Q, Radius D/2) und,
     wenn `top` gesetzt ist (gueltige I/J), die tangentialen Kanten bis zur Hoehe `top` ueber dem Steuerpunkt. Ohne
     Radius und Kanten: der Punkt selbst.
-    Der Kreisbogen wird in Schritten d mit Pfeilhoehe R*(1 - cos(d/2)) <= `chord` angenaehert (18N):
+    Der Kreisbogen wird in Schritten d mit Pfeilhoehe R*(1 - cos(d/2)) <= `chord` angenaehert:
     - innen (`outer` False): Ecken auf dem Kreis - das Polygon liegt im Kreis, es fehlen hoechstens R*(1 - cos(d/2));
     - aussen (`outer` True): Kanten tangential am Kreis (Ecken auf R / cos(d/2)) - das Polygon enthaelt den Kreis, es
       ragt hoechstens R*(1/cos(d/2) - 1) darueber hinaus.
@@ -188,7 +188,7 @@ def tool_polygon(shape: Dict[str, object], internal: bool, z_dir: float, top: Op
     return _clip_y_below(_hull(pts), top)
 
 
-# --- oertlicher Materialstand (Aufgabe 18L, 2026-10-19) ------------------------------------------------------------
+# --- oertlicher Materialstand ------------------------------------------------------------
 # Material im Bereich einer Bewegung = konvexe Teilstuecke (Schwenkbereich der Schneide geschnitten mit dem Material
 # unter jedem linearen Stueck der Oberflaeche vor dem Step). Davon wird jede bis dahin tatsaechlich gefahrene
 # Vorschubflaeche (konvexe Huelle der nachweisbaren Schneide an Anfang und Ende des Vorschubs) exakt abgezogen - nur
@@ -324,7 +324,7 @@ def _chord(part: Sequence[Point], z: float) -> Optional[Tuple[float, float]]:
 
 def thickest(parts: Sequence[Sequence[Point]],
              pieces: Sequence[Tuple[float, float, float, float]] = ()) -> Optional[Dict[str, float]]:
-    """Groesste radiale Dicke des verbliebenen Materials (18N): an jeder Stelle z die Laenge der VEREINIGUNG der
+    """Groesste radiale Dicke des verbliebenen Materials: an jeder Stelle z die Laenge der VEREINIGUNG der
     senkrechten Sehnen aller Teile - ueberlappende oder an gemeinsamen Kanten anliegende Teile zaehlen einmal, eine
     weitere Unterteilung derselben Flaeche aendert nichts. Die Laenge ist zwischen den Ecken aller Teile und den
     Schnittpunkten ihrer Kanten linear; dort (und nur dort) wird ausgewertet - exakt.
@@ -394,7 +394,7 @@ def left_over(parts: List[List[Point]], cutters: Sequence[Sequence[Point]],
 def classify_rapid(swept_in: Sequence[Point], swept_out: Sequence[Point],
                    pieces: Sequence[Tuple[float, float, float, float]], proven: Sequence[Sequence[Point]],
                    possible: Sequence[Sequence[Point]], tol: float) -> Tuple[Optional[str], Optional[Dict[str, float]]]:
-    """Dreistufige Einstufung einer Eilgangbewegung (18L/18N):
+    """Dreistufige Einstufung einer Eilgangbewegung:
     - "block": in der INNEREN Schwenkflaeche (liegt in der wahren) bleibt nach Abzug alles HOECHSTENS Entfernten
       (aeussere, groesste mit den Daten vereinbare Schneide) Material ueber `tol` - sicher getroffen;
     - None (frei): in der AEUSSEREN Schwenkflaeche (enthaelt die wahre) bleibt nach Abzug des NACHWEISBAR Entfernten

@@ -5,7 +5,7 @@ from typing import Dict
 
 def collect_program_header(self) -> Dict[str, object]:
     """Sammelt alle Programmkopf-Parameter für Kommentare/G-Code."""
-    # Anwenderpruefung 2026-09-29: nicht vorhandene Widgets wurden bei JEDEM
+    # Nicht vorhandene Widgets wuerden bei JEDEM
     # Aufruf (jede Vorschau-Aktualisierung, jede Live-Uebernahme) erneut im
     # ganzen Widgetbaum gesucht (~100 ms). Nach abgeschlossenem Panelaufbau
     # ist das Fehlen endgueltig und wird gemerkt.
@@ -82,8 +82,6 @@ def collect_program_header(self) -> Dict[str, object]:
         self.program_shape = self._find_shape_combo()
     if self.program_retract_mode is None:
         self.program_retract_mode = _lookup("program_retract_mode")
-    if self.program_s1 is None:
-        self.program_s1 = _lookup("program_s1")
     if self.program_s3 is None:
         self.program_s3 = _lookup("program_s3")
     if self.program_has_subspindle is None:
@@ -274,9 +272,8 @@ def collect_program_header(self) -> Dict[str, object]:
     if self.program_name:
         header["program_name"] = self.program_name.text().strip()
 
-    # Drehzahlbegrenzung (S3 nur, wenn Gegenspindel aktiv)
+    # Gegenspindel und deren Drehzahlfeld S3 (nur, wenn Gegenspindel aktiv)
     header["has_subspindle"] = bool(self.program_has_subspindle.isChecked()) if self.program_has_subspindle else False
-    header["s1_max"] = float(self.program_s1.value()) if self.program_s1 else 0.0
     if header["has_subspindle"]:
         header["s3_max"] = float(self.program_s3.value()) if self.program_s3 else 0.0
     else:
@@ -292,6 +289,13 @@ def collect_program_header(self) -> Dict[str, object]:
                 continue
             merged[key] = value
         header = merged
+
+    # Rechteck/Vieleck - XA ist die aus W/L bzw. N/SW berechnete Rotationshuelle (zentral in `stock_geometry`); ungueltige
+    # Rohteilmasse lassen XA unveraendert, die Erzeugung lehnt sie mit einer Meldung ab.
+    from .stock_geometry import from_normalized
+    stock = from_normalized(header)
+    if stock is not None and not stock.is_round:
+        header["xa"] = stock.xa
 
     self._program_header_cache = dict(header)
     return header

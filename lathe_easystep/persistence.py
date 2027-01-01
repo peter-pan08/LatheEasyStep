@@ -18,7 +18,7 @@ def operation_to_step_data(op: Operation, tools: Dict[int, object] | None = None
         if data["params"].get("comment"):
             data["params"]["comment"] = unnumbered_comment(data["params"]["comment"])
             data["params"]["_auto_comment"] = True
-    # LES-032/LES-053 (Format v2): minimaler Werkzeug-Snapshot zum
+    # Minimaler Werkzeug-Snapshot zum
     # tatsaechlichen Speicherzeitpunkt - siehe build_tool_snapshot() fuer die
     # Begruendung, warum das keine vollstaendige Tooltable-Kopie ist. `tools`
     # ist optional (Default None -> kein Snapshot), damit bestehende Aufrufer

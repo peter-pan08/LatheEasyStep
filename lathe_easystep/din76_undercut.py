@@ -1,4 +1,4 @@
-"""Gewindefreistich nach DIN 76-1:2004-06 als Kontur aus Linien und Boegen (Aufgaben 19B/19D, 2026-10-20).
+"""Gewindefreistich nach DIN 76-1:2004-06 als Kontur aus Linien und Boegen.
 
 Isoliertes, Qt-freies Geometriemodul - noch nicht mit Generator, Pruefungen, Oberflaeche oder Dateiformat verbunden.
 Grundlage: DIN 76-1:2004-06 (englische Fassung des DIN-Sprachendienstes; bei Zweifeln gilt der deutsche Text).
@@ -13,15 +13,15 @@ Was die Norm festlegt
   deutschen Originaltext noch nicht bestaetigt. Die Tabellenwerte selbst sind unveraendert uebernommen.
 - Bild 3 (S. 2) bzw. Bild 5 (S. 4): Radius r an den beiden inneren Ecken (Stirn/Grund und Grund/Uebergangsflanke),
   Uebergangsflanke unter mindestens 30° zur Achse ("30° min."), scharfe Kante zum Gewinde.
-- Massbezuege nach den Zeichnungen (vergroessert ausgewertet, 19D):
+- Massbezuege nach den Zeichnungen (vergroessert ausgewertet):
   - g2: Stirn bis zu dem Punkt, an dem die Flanke die Gewindeoberflaeche erreicht - aussen d (Bild 3), innen den
     Kernlochdurchmesser D1 (Bild 5).
   - g1: Stirn bis zu dem Punkt, an dem die Kontur den Gewindebezug schneidet - aussen die duenne Kernlinie d3
     (Bild 3: Hilfslinie von g1 genau am Schnitt Flanke/d3), innen die duenne Linie des Nenndurchmessers d (Bild 5:
     Hilfslinie von g1 am Schnitt mit dem Radius zwischen Grund und Flanke). Der Schnittpunkt kann auf der geraden
     Flanke oder auf dem Radius liegen.
-  - Hilfsabstand (kein Normmass): Stirn bis zur theoretischen Ecke Grund/Flanke (`corner_length`). In 19B wurde er
-    faelschlich als g1 verwendet.
+  - Hilfsabstand (kein Normmass): Stirn bis zur theoretischen Ecke Grund/Flanke (`corner_length`). Er darf
+    nicht als g1 verwendet werden.
 - S. 5: "Bei Feingewinden sind die Masse ... in Abhaengigkeit von der Steigung zu waehlen" - Regel- und Feingewinde
   derselben Steigung nutzen dieselbe Tabellenzeile; dg haengt ueber d vom tatsaechlichen Nenndurchmesser ab.
 - Die Zeile "ungefaehr gleich" (3,5 P, 2,5 P, 4 P, 0,5 P ...) ist keine Rechenregel; zwischen Zeilen wird nicht
@@ -207,7 +207,7 @@ class Din76Undercut:
         return out
 
 
-PREFERRED_FLANK_DEG = MIN_FLANK_DEG        # bevorzugte Ausgangsauswahl (19D): 30°, wenn alle Normmasse passen
+PREFERRED_FLANK_DEG = MIN_FLANK_DEG        # bevorzugte Ausgangsauswahl: 30°, wenn alle Normmasse passen
 
 
 def _finite(name: str, value: object) -> float:

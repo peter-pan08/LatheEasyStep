@@ -1,4 +1,4 @@
-"""Zentrale Maschinenlimit-Pruefung (20E, MP-4/MP-5). Qt-frei, ohne INI-/HAL-/LinuxCNC-Zugriff.
+"""Zentrale Maschinenlimit-Pruefung. Qt-frei, ohne INI-/HAL-/LinuxCNC-Zugriff.
 
 Einzige Quelle fuer die Bewertung von Bearbeitungsparametern und NC-Positionen gegen die wirksamen Maschinengrenzen:
 `MachineLimits` (aus `MachineProfileManager.machine_context()`), `check_operations()` (Spindel, G96, Vorschub,
@@ -21,7 +21,6 @@ import dataclasses
 import hashlib
 import json
 import math
-import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -51,7 +50,7 @@ DRAFT_ACK_KEY = "machine_draft_ack"       # Entwurf ausdruecklich bestaetigt (bo
 REPORT_SINK_KEY = "_machine_report_sink"  # Liste, in die der Lauf seinen Bericht legt
 
 TOL = 1e-6
-# Praxis-Massstab fuer den Gewindeanlauf (20B-1, 4A.8): nur ein Hinweis, keine Anforderung und keine Sperre.
+# Praxisnaher Massstab fuer den Gewindeanlauf: nur ein Hinweis, keine Anforderung und keine Sperre.
 THREAD_HINT_DELTA = 0.05
 CATCHUP_FACTOR = math.sqrt(1.5)           # Achse faehrt beim Aufholen bis 1,2247 v
 LC_WARN_FACTOR = 1.0 + math.sqrt(2.0)      # LinuxCNC-Anlaufmeldung: Restweg < 2,414 v^2/a
@@ -202,11 +201,6 @@ class MachineLimits:
 
     def keys(self) -> Iterable[str]:
         return self._limits.keys()
-
-    def as_dict(self) -> Dict[str, object]:
-        return {"profile": self.profile_name, "id": self.profile_id, "kind": self.kind, "basis": self.basis,
-                "fingerprint": self.fingerprint, "outdated": self.outdated,
-                "limits": {k: dataclasses.asdict(v) for k, v in sorted(self._limits.items())}}
 
     # -- abgeleitete Zustaende ----------------------------------------------------------------
     def spindle_range(self, direction: str = "forward") -> Tuple[Limit, Limit]:
@@ -458,7 +452,7 @@ def thread_speed(pitch: float, rpm: float) -> float:
 
 
 def thread_required_runin(v: float, a: float, delta: float = THREAD_HINT_DELTA) -> float:
-    """20B-1, 4A.4: Anlaufweg, nach dem der kumulative Phasenfehler <= delta ist. Nur als Hinweis (keine Gewindequalitaetsgrenze)."""
+    """1, 4A.4: Anlaufweg, nach dem der kumulative Phasenfehler <= delta ist. Nur als Hinweis (keine Gewindequalitaetsgrenze)."""
     if v <= 0 or a <= 0 or delta <= 0:
         return 0.0
     ratio = v * v / (2.0 * a * delta)
@@ -482,7 +476,7 @@ def thread_max_rpm_for_runin(pitch: float, a: float, runin: float, delta: float 
 
 
 def check_thread(step: int, params: Mapping[str, object], settings: Mapping[str, object], limits: MachineLimits) -> List[Finding]:
-    """G76 (20B-1): `v = P*n/60` gegen die Z-Grenze (Sperre bei bekannter Grenze), Aufholmoeglichkeit, LinuxCNC-Anlaufmeldung,
+    """G76: `v = P*n/60` gegen die Z-Grenze (Sperre bei bekannter Grenze), Aufholmoeglichkeit, LinuxCNC-Anlaufmeldung,
     Anlaufhinweis; Synchronisationsfaehigkeit der Maschine. Keine Sicherheitsfaktoren, keine pauschale Phasentoleranz."""
     out: List[Finding] = []
     op_type = "thread"
@@ -554,9 +548,6 @@ def _thread_runin(params: Mapping[str, object]) -> Optional[float]:
     return max(0.0, approach - zoff) if approach > 0 else 0.0
 
 
-_SPINDLE_OPS = ("face", "abspanen", "turn", "bore", "thread", "groove", "drill")
-
-
 def check_operations(operations: Sequence[object], settings: Mapping[str, object], limits: MachineLimits,
                      step_of: Optional[Callable[[object], int]] = None) -> List[Finding]:
     """Bearbeitungsparameter jedes Schritts gegen die wirksamen Grenzen. Ohne Profil ein einziger Befund `no_profile`."""
@@ -570,7 +561,7 @@ def check_operations(operations: Sequence[object], settings: Mapping[str, object
         out.append(Finding("profile_outdated", SEV_WARNING))        # Konfiguration seit der Ermittlung geaendert: Neu ermitteln empfohlen
     rapid = limits.get("work.max_rapid_rate")
     if rapid.known and rapid.basis in ("user", "manual") and rapid.binding:
-        # 20E: LES erzeugt G0 ohne eigene Geschwindigkeit; eine niedrigere Benutzergrenze fuer den Eilgang laesst sich nicht
+        # LES erzeugt G0 ohne eigene Geschwindigkeit; eine niedrigere Benutzergrenze fuer den Eilgang laesst sich nicht
         # durchsetzen (globale LinuxCNC-Einstellungen werden nicht angefasst) - das wird nicht verschwiegen
         out.append(_mk("rapid_not_enforceable", SEV_INFO, rapid, step=0))
     for index, op in enumerate(operations):
@@ -587,7 +578,7 @@ def check_operations(operations: Sequence[object], settings: Mapping[str, object
 
 
 # ---------------------------------------------------------------------------
-# Verfahrgrenzen (NC-Text) - MP-5
+# Verfahrgrenzen (NC-Text)
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -729,7 +720,11 @@ def offsets_from_settings(settings: Mapping[str, object]) -> Offsets:
             tools[int(number)] = (_num(raw.get("X", raw.get("x"))), _num(raw.get("Z", raw.get("z"))))
         except (TypeError, ValueError):
             continue
-    return Offsets(_num(settings.get("work_offset_x")), _num(settings.get("work_offset_z")), tools, radii)
+    # Das live gelesene Werkstueckoffset gilt nur fuer G54; bei einem anderen Nullpunkt ist es unbekannt
+    wcs = str(settings.get("npv") or "G54").strip().upper() or "G54"
+    known = wcs == "G54"
+    return Offsets(_num(settings.get("work_offset_x")) if known else None,
+                   _num(settings.get("work_offset_z")) if known else None, tools, radii)
 
 
 __all__ = [

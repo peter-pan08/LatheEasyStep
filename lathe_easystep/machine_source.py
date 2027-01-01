@@ -1,7 +1,7 @@
-"""Qt-freier Zugang des Panels zu den Maschinengrenzen (20E).
+"""Qt-freier Zugang des Panels zu den Maschinengrenzen.
 
 `ui_flow`/`ui_machine_check` holen Grenzen und Offsets nur hierueber: solange das Profilsystem im Panel nicht aktiv ist (Tests
-ohne Maschinenprofil, Standalone ohne Start), wird weder Qt noch `ui_machine_profile` geladen und die Erzeugung bleibt wie vor 20E."""
+ohne Maschinenprofil, Standalone ohne Start), wird weder Qt noch `ui_machine_profile` geladen und die Erzeugung laeuft ohne Maschinenpruefung."""
 from __future__ import annotations
 
 from typing import Dict, Optional

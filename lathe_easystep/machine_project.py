@@ -1,4 +1,4 @@
-"""Maschinenprofil-Zuordnung zu Projekten (LES-055, MP-7). Qt-frei.
+"""Maschinenprofil-Zuordnung zu Projekten. Qt-frei.
 
 Das `.lse`-Projekt traegt nur eine **Referenz** (`machine_ref`), keine Maschinenwerte:
 `{"profile_id", "profile_name", "config_fingerprint", "kind"}`. Das Oeffnen und Bearbeiten ist unabhaengig vom Ergebnis des
@@ -49,7 +49,7 @@ class ProjectMachineStatus:
 
     @property
     def checked_for_machine(self) -> bool:
-        """Bleibt immer False: die Profilzuordnung weist die Ausfuehrbarkeit eines NC-Programms nicht nach (MP-4/MP-5)."""
+        """Bleibt immer False: die Profilzuordnung weist die Ausfuehrbarkeit eines NC-Programms nicht nach."""
         return False
 
 

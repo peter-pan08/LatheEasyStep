@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import unicodedata
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -158,7 +159,7 @@ RETRACT_PLANE_REFERENCE = {"xra": "xa", "xri": "xi", "zra": "za", "zri": "za"}
 
 def resolve_retract_plane(settings: Dict[str, object] | None, key: str, *,
                           missing_reference: float | None = None) -> float | None:
-    """XRA/XRI/ZRA/ZRI als geometrische Rueckzugsebene (2026-10-05, einzige
+    """XRA/XRI/ZRA/ZRI als geometrische Rueckzugsebene (einzige
     Aufloesung fuer Anfahrt, Abspanen, Rueckzuege, Pruefungen und Vorschau):
     absolut der eingetragene Wert, inkrementell Bezug + Wert (XA, XI bzw. ZA;
     X im Durchmesser wie eingetragen, vorzeichenbehaftet). Nie relativ zur
@@ -219,7 +220,7 @@ def validate_internal_material_clearance(
     if xi is not None and xi > 1e-9 and safe_x <= xi + 1e-6:
         return  # XI deckt die gesamte Werkstuecklaenge ab.
 
-    # Materialstand (2026-10-05): alle erfassten Bohrungen (mit Spitze) und
+    # Materialstand: alle erfassten Bohrungen (mit Spitze) und
     # vorherigen Innen-Schnitte - nicht nur die letzte Bohrung. Weist er XRI
     # ueber den ganzen Z-Bereich als frei nach (z. B. Stufenbohrung: tiefer
     # kleiner Bohrer, danach groesserer flacher), ist die Ebene frei; sonst
@@ -229,7 +230,7 @@ def validate_internal_material_clearance(
         proven = proven_internal_rough_start_x(settings, (min(z_values), max(z_values)), max(xi or 0.0, 0.0))
         if safe_x <= proven + 1e-6:
             return
-        # Spanend ausdrehen (2026-10-07): besteht ueber den ganzen Z-Bereich
+        # Spanend ausdrehen: besteht ueber den ganzen Z-Bereich
         # eine nachgewiesene Oeffnung (z. B. Bohrung mit Spitzenkegel, im Kegel
         # enger als XRI), entfernt die Innenbearbeitung den Rest spanend - die
         # Baender beginnen an dieser Oeffnung. Eilgaenge laufen nur durch
@@ -241,7 +242,7 @@ def validate_internal_material_clearance(
             return
 
     if drilled_diameter is not None and drilled_diameter > 1e-9 and safe_x <= drilled_diameter + 1e-6:
-        # Bohrtiefe = Spitze (2026-10-05): bei Ø safe_x ist die Bohrung nur bis
+        # Bohrtiefe = Spitze: bei Ø safe_x ist die Bohrung nur bis
         # zur Kegelflaeche der Spitze frei - zwischen Spitzenansatz (voller Ø)
         # und Spitze linear.
         full_depth = float_or_none(settings.get("_last_drill_full_depth"))
@@ -271,7 +272,7 @@ def validate_internal_material_clearance(
 
 class LocalizedValueError(ValueError):
     """Generator-Ablehnung mit `.lng`-Schluessel statt sichtbarem Text
-    (LES-056, ID-only). `str()` ist nur technisch (Schluessel + Werte) fuer
+    (ID-only). `str()` ist nur technisch (Schluessel + Werte) fuer
     Logs/Tests; die Anzeige uebersetzt `ui_messages.format_user_error()`."""
 
     def __init__(self, key: str, **params: object):
@@ -363,6 +364,33 @@ REQUIRED_KEYS = {
 }
 
 
+# Symbole ohne Zerlegung in Grundbuchstabe + Akzent; Zeichen, die hier nicht stehen und sich nicht zerlegen lassen,
+# werden weiterhin zu "?" (sichtbar statt verschwunden).
+_ASCII_SYMBOLS = {
+    "\u00bf": "", "\u00a1": "",                       # umgekehrtes Frage- bzw. Ausrufezeichen (spanisch)
+    "\u2013": "-", "\u2014": "-", "\u2212": "-",     # Gedankenstriche, Minus
+    "\u2026": "...", "\u00d7": "x", "\u00b1": "+/-",
+    "\u00b5": "u", "\u00b7": ".", "\u00ba": "o", "\u00aa": "a",
+    "\u00ab": '"', "\u00bb": '"', "\u201c": '"', "\u201d": '"', "\u201e": '"',
+    "\u2018": "'", "\u2019": "'",
+    "\u2264": "<=", "\u2265": ">=", "\u2248": "~", "\u0394": "delta", "\u00f1": "n", "\u00d1": "N",
+}
+
+
+WORK_COORDINATE_SYSTEMS = ("G54", "G55", "G56", "G57", "G58", "G59", "G59.1", "G59.2", "G59.3")
+
+
+def work_coordinate_system(settings: Dict[str, object] | None) -> str:
+    """Das im Programmkopf gewaehlte Werkstueckkoordinatensystem (`npv`, G54..G59.3). Leer oder fehlend = G54 (bisheriges
+    Verhalten); ein anderer Wert ist ein Fehler statt stillschweigend G54."""
+    raw = str((settings or {}).get("npv") or "").strip().upper()
+    if not raw:
+        return "G54"
+    if raw not in WORK_COORDINATE_SYSTEMS:
+        raise LocalizedValueError("message.program.wcs_invalid", value=raw)
+    return raw
+
+
 def sanitize_gcode_text(text: str) -> str:
     translit = {
         "ä": "ae",
@@ -377,11 +405,11 @@ def sanitize_gcode_text(text: str) -> str:
         # ein bedeutungsloses "?" ersetzt - z. B. wurde ein gespeicherter
         # Planen-Kommentar "Z 0.0->0.0" (Pfeil) im G-Code zu "Z 0.0?0.0".
         "→": "->",
-        # Durchmesserzeichen (Meldungen zu Hinterschnitten, 2026-10-01): wie
+        # Durchmesserzeichen (Meldungen zu Hinterschnitten): wie
         # die uebrigen G-Code-Kommentare "D" statt "?".
         "Ø": "D",
         "ø": "D",
-        # 19J: Meldungstexte mit Winkeln stehen als bestaetigte Werkzeugwarnung im Programmkopf
+        # Meldungstexte mit Winkeln stehen als bestaetigte Werkzeugwarnung im Programmkopf
         "°": " deg",
     }
     for src, repl in translit.items():
@@ -390,7 +418,14 @@ def sanitize_gcode_text(text: str) -> str:
         text.encode("ascii")
         return text
     except UnicodeEncodeError:
-        return text.encode("ascii", "replace").decode("ascii")
+        pass
+    # Kontrollierte Transliteration statt "?" - Akzente (spanisch, franzoesisch, ...) verlieren nur den Akzent
+    # (Zustand -> Zustand, "Ranura de alivio" bleibt lesbar), Satzzeichen und Symbole bekommen ASCII-Entsprechungen.
+    for src, repl in _ASCII_SYMBOLS.items():
+        text = text.replace(src, repl)
+    decomposed = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return text.encode("ascii", "replace").decode("ascii")
 
 
 def sanitize_comment_text(text: object) -> str:
@@ -429,7 +464,7 @@ def _gcode_translation_catalog(lang: str) -> Dict[str, str]:
 
 
 def gcode_comment(key: str, lang: str | None, **kwargs: object) -> str:
-    """LES-044: sprachabhaengiger Werkstatt-Kommentartext fuer den erzeugten
+    """Sprachabhaengiger Werkstatt-Kommentartext fuer den erzeugten
     G-Code, aus denselben `.lng`-Dateien wie die UI-Texte. Das Ergebnis wird
     wie bestehende Kommentare auf LinuxCNC-sichere ASCII-Zeichen
     normalisiert (`sanitize_gcode_text`). Fehlt `lang` (z. B. Generatortests/
@@ -462,8 +497,8 @@ def emit_coolant(lines: List[str], mode: object) -> None:
         # unveraendert durch, ohne vorher wie FACE (opt_bool()) nach bool zu
         # wandeln. Ein gespeicherter Zahlenwert 1.0 traf dadurch weder den
         # str- noch den bool-Zweig und fiel stillschweigend auf M9 (AUS)
-        # zurueck - obwohl 1.0 "an" bedeuten sollte. Realer Fund: Innen-
-        # Einstich/-Gewinde und Bohren mit coolant=1.0 blieben ohne Kuehlung.
+        # zurueck - obwohl 1.0 "an" bedeuten sollte (Innen-
+        # Einstich/-Gewinde und Bohren mit coolant=1.0 bliebe sonst ohne Kuehlung).
         lines.append("M8" if float(mode) != 0.0 else "M9")
         return
     lines.append("M9")

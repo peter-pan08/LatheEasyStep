@@ -1,4 +1,4 @@
-"""Maschinenparameter-Reader (LES-055, MP-2): ermittelt Parameter aus einer LinuxCNC-Konfiguration - nur lesend.
+"""Maschinenparameter-Reader: ermittelt Parameter aus einer LinuxCNC-Konfiguration - nur lesend.
 
 Drei getrennte Quellen, drei getrennte Ergebnisse:
 
@@ -25,13 +25,12 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .machine_profile import Reading
 
 MAX_INCLUDE_DEPTH = 16
 AXIS_LETTERS = "XYZABCUVW"
-LINEAR_AXES = "XYZUVW"
 ROTARY_AXES = "ABC"
 _ID_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789")
 _WS = " \t\v\f\r\n"
@@ -313,9 +312,6 @@ def _integer(text: Optional[str]) -> Optional[int]:
 # ---------------------------------------------------------------------------
 # Statische Auswertung
 # ---------------------------------------------------------------------------
-
-def _src(entry: Optional[IniEntry], section: str, key: str) -> str:
-    return f"[{section}]{key}"
 
 
 class _Builder:
@@ -631,7 +627,7 @@ def read_static_ini(ini_path: str | os.PathLike) -> ReadResult:
                 elif "OVERRIDE" in upper:
                     unit = "Faktor"
                 elif "ANGULAR" in upper:
-                    unit = "deg/s"          # 20E: GUI-Winkelgeschwindigkeit ist keine Linearangabe
+                    unit = "deg/s"          # GUI-Winkelgeschwindigkeit ist keine Linearangabe
                 else:
                     unit = "mm/s"
                 result.gui_limits[f"[DISPLAY]{key}"] = (value, unit)
@@ -654,7 +650,7 @@ def read_static_ini(ini_path: str | os.PathLike) -> ReadResult:
 def read_runtime(stat: object = None) -> RuntimeSnapshot:
     """Schnappschuss von `linuxcnc.stat()` (oder eines gleichartigen Objekts). Sendet nichts an LinuxCNC.
 
-    Ohne Modul/Sitzung: `available=False` mit Grund; die statische Auswertung bleibt unabhaengig davon nutzbar."""
+    Ohne linuxcnc-Modul bzw. laufende Steuerung: `available=False` mit Grund; die statische Auswertung bleibt unabhaengig davon nutzbar."""
     snap = RuntimeSnapshot()
     if stat is None:
         try:
@@ -663,7 +659,7 @@ def read_runtime(stat: object = None) -> RuntimeSnapshot:
         except ImportError:
             snap.error = "Python-Modul linuxcnc nicht verfuegbar"
             return snap
-        except Exception as exc:       # keine Sitzung o. ae.
+        except Exception as exc:       # keine laufende Steuerung o. ae.
             snap.error = f"linuxcnc.stat(): {exc}"
             return snap
     try:

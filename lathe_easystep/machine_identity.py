@@ -1,4 +1,4 @@
-"""Maschinenidentitaet und Zielmaschinen-Auswahl (LES-055, MP-3). Qt-frei, nur lesend.
+"""Maschinenidentitaet und Zielmaschinen-Auswahl. Qt-frei, nur lesend.
 
 * **Identitaet** eines Profils ist seine UUID (`machine_profile`). Pfad, Name und Fingerprint sind nur Hinweise,
   mit denen eine Zielmaschine einem Profil *zugeordnet* wird. Eine geaenderte Konfiguration derselben Maschine
@@ -19,16 +19,15 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .machine_profile import MachineProfile, utc_now
 from .machine_reader import IniData, IniParseError, ReadResult, load_ini, read_static_ini
 from .storage import atomic_write_json
 
 FINGERPRINT_VERSION = 1
-_RELEVANT_SECTIONS = ("EMC", "TRAJ", "KINS", "EMCMOT", "SPINDLE_", "AXIS_", "JOINT_")
 _RELEVANT_DISPLAY = re.compile(r"(MAX|MIN|DEFAULT)_.*(SPEED|VELOCITY|OVERRIDE)", re.IGNORECASE)
 _IGNORED_KEYS = {  # innerhalb relevanter Abschnitte: reine Anzeige-/Hilfe-/Protokollangaben
     ("EMC", "DEBUG"), ("EMC", "VERSION"),

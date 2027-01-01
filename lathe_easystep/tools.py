@@ -37,7 +37,7 @@ class Tool:
     kind: str
     wear: bool = False
     radius_source: str | None = None
-    # LES-052 Abschnitt 5: Tool-Tabellen-Token, die parse_tool_table() liest,
+    # Tool-Tabellen-Token, die parse_tool_table() liest,
     # aber nicht in ein eigenes Tool-Feld uebernimmt (alles ausser T/P/D/Q,
     # z. B. X/Y/Z/A/B/C/U/V/W/I/J/R aus dem Standard-LinuxCNC-Tooltable-
     # Layout). Vorher stillschweigend verworfen - jetzt erhalten, reine
@@ -76,7 +76,7 @@ class Tool:
 
     @property
     def insert_width_mm(self) -> float | None:
-        """LES-032: aus dem ISO-Einstich-Einsatzcode im Kommentar abgeleitete
+        """Aus dem ISO-Einstich-Einsatzcode im Kommentar abgeleitete
         Schneidenbreite (z. B. "MGMN200" -> 2,00 mm), sofern erkennbar - siehe
         `extract_insert_width_from_comment()`. `None`, wenn kein passender
         Code im Kommentar gefunden wurde (kein Einstichwerkzeug oder anderes
@@ -119,7 +119,7 @@ def extract_iso_from_comment(comment: str) -> tuple[str | None, str | None, floa
 
 
 def extract_insert_width_from_comment(comment: str) -> float | None:
-    """LES-032: der Standard-LinuxCNC-Tooltable-Aufbau (T P X Y Z A B C U V W
+    """Der Standard-LinuxCNC-Tooltable-Aufbau (T P X Y Z A B C U V W
     D I J Q) hat keine eigene Spalte fuer die Stech-/Abstechbreite eines
     Einstichwerkzeugs - D ist der Werkzeug- bzw. Schneidendurchmesser, I/J
     sind in der real genutzten Tabelle
@@ -148,7 +148,7 @@ def tool_kind_from_orientation(orientation: int | None) -> str:
 
 
 def build_tool_snapshot(tool_value: object, tools: Dict[int, "Tool"] | None) -> Dict[str, object] | None:
-    """LES-032/LES-053 (Format v2): minimaler, ABGELEITETER Schnappschuss der
+    """Minimaler, ABGELEITETER Schnappschuss der
     zum Speicherzeitpunkt tatsaechlich bekannten, G-Code-/pruefungsrelevanten
     Werkzeugmerkmale (Radius, Orientierung, Einstichbreite) - bewusst NICHT
     die vollstaendige Tooltable-Zeile (kein P/D/Kommentar/iso_size/wear/
@@ -242,7 +242,7 @@ def parse_tool_table(
             # LinuxCNC-Tooltable (Doku V2.10, "Tool Table Format"): D ist der
             # Werkzeugdurchmesser, bei Drehwerkzeugen der Schneidendurchmesser
             # (tool nose diameter) - der Schneidenradius ist immer D/2.
-            # Funktionsaudit 2026-09-29: vorher las LES D <= 5 als Radius und
+            # Vorher las LES D <= 5 als Radius und
             # nahm ersatzweise den Radius aus der ISO-Bezeichnung im Kommentar
             # (LES-Sonderkonvention) - beides entfaellt.
             radius_value = diameter / 2.0 if diameter > 0 else 0.0

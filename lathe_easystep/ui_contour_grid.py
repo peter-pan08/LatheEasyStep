@@ -1,5 +1,5 @@
 """Raster/Fang und grafische Konturpunkt-Bearbeitung in der Vorschau
-(2026-10-04): Verdrahtung der Bedienelemente mit LathePreviewWidget und der
+: Verdrahtung der Bedienelemente mit LathePreviewWidget und der
 Kontur-Tabelle.
 
 Raster, Fang, Rasterweite und Bearbeitungsmodus sind reine Bedien-

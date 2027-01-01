@@ -1,6 +1,6 @@
-"""Geometrische Bauraumpruefung fuer DIN-76-Freistiche (Aufgabe 19I-3, 2026-10-21).
+"""Geometrische Bauraumpruefung fuer DIN-76-Freistiche.
 
-Arbeitspaket 2 von 19I-1: vergleicht die TATSAECHLICH berechnete DIN-76-Kontur (`undercut_feature.din76_feature`, also
+Vergleicht die TATSAECHLICH berechnete DIN-76-Kontur (`undercut_feature.din76_feature`, also
 `din76_undercut`) mit der vorhandenen Werkstueckkontur (Konturprimitive wie `build_contour_variants`) - gemeinsam fuer
 den Gewindereiter und den Reiter "Freistich". Isoliert, Qt-frei, nicht mit Generator, Oberflaeche, Speicherung oder
 G76 verbunden. Keine zweite DIN-Geometrie: Kontur, Flankenende, Radien und Normmasse stammen aus dem `Din76Feature`.
@@ -10,7 +10,7 @@ Was geprueft wird (in der Ebene Z / u mit u = +r aussen, u = -r innen - dort lie
   u <= u_s). Er passt deshalb genau dann in das Werkstueck, wenn
   1. die Werkstueckkontur entlang der gesamten berechneten Kontur - von der Stirn bis zum Flankenende, d. h. ueber die
      tatsaechliche Z-Ausdehnung der DIN-Elemente - mit der Gewindeoberflaeche u_s zusammenfaellt (jedes Stueck der
-     Kontur, ob Linie oder Kreisbogen, exakt ausgewertet). Drei Faelle (19I-4): (a) Kontur UEBER der Oberflaeche
+     Kontur, ob Linie oder Kreisbogen, exakt ausgewertet). Drei Faelle: (a) Kontur UEBER der Oberflaeche
      (Schulter, Fase, Eckenradius im Freistichbereich) ist ein Konflikt; (b) Kontur UNTER der Oberflaeche ist bereits
      entferntes Material und KEIN Konflikt - gegen die DIN-Kontur gemessen (`FitResult.existing`: nichts mehr
      abzutragen oder Restmaterial; ist der ganze Bereich schon tiefer, ist `relief_needed` False); (c) endet die
@@ -41,7 +41,7 @@ Vorschlaege: nur nachweislich passende Kandidaten (jeder erneut vollstaendig gep
 echte Konturkante (Schulter bzw. Eckenradius-Anfang) verschieben, reale Bohrung (innen), Gewindeende kuerzen oder bis
 zum Freistich verlaengern. Nichts wird automatisch geaendert.
 
-Gewindereiter (19I-4): `fit_thread_relief` bestimmt die Stirn aus der Werkstueckkontur (erste echte Schulter ab dem
+Gewindereiter: `fit_thread_relief` bestimmt die Stirn aus der Werkstueckkontur (erste echte Schulter ab dem
 Gewindeende in Gewindrichtung, `shoulder_faces`); das G76-Ende bleibt die Eingabe des Anwenders und wird nur auf Lage im
 Freistichbereich geprueft (`thread_end_before_relief`, `thread_beyond_face`) - nie aus Normmassen abgeleitet.
 """
@@ -66,14 +66,13 @@ NO_SHOULDER = "no_shoulder"
 FACE_NOT_AT_SHOULDER = "face_not_at_shoulder"
 SHOULDER_NOT_PLANE = "shoulder_not_plane"          # Anstieg hinter der Stirn ist Fase/Radius/Kegel statt Planflaeche
 COLLAR_IN_SPAN = "collar_in_span"
-RECESS_IN_SPAN = "recess_in_span"
 CONTOUR_ENDS = "contour_ends"
 SURFACE_OFFSET = "surface_offset"
 WALL_BREAKTHROUGH = "wall_breakthrough"
 THREAD_BEYOND_FACE = "thread_beyond_face"
 THREAD_END_BEFORE_RELIEF = "thread_end_before_relief"
 BORE_OUT_OF_RANGE = "bore_out_of_range"
-# bereits vorhandene Vertiefung im Freistichbereich (KEIN Konflikt, 19I-4)
+# bereits vorhandene Vertiefung im Freistichbereich (KEIN Konflikt)
 ALREADY_REMOVED = "already_removed"            # Kontur liegt ueberall mindestens so tief wie die DIN-Kontur
 PARTIALLY_REMOVED = "partially_removed"        # Kontur liegt teils ueber der DIN-Kontur: Restmaterial zu entfernen
 # Gruende, aus denen die NC-Erzeugung trotz passender Geometrie nicht automatisch freigegeben wird

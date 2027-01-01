@@ -1,4 +1,4 @@
-"""Zentrales Maschinenprofil (LES-055, MP-1): Datenmodell, Parameterdefinitionen,
+"""Zentrales Maschinenprofil: Datenmodell, Parameterdefinitionen,
 wirksame Grenzen und Validierung. Qt-frei, ohne Dateizugriff (Speicherung:
 `machine_store.py`).
 
@@ -271,9 +271,9 @@ class ParamRecord:
 @dataclass
 class TargetInfo:
     ini_path: Optional[str] = None
-    origin: Optional[str] = None          # "embedded" | "standalone" | "imported" | "manual" (MP-3 legt fest)
+    origin: Optional[str] = None          # "embedded" | "standalone" | "imported" | "manual" (wird beim Anlegen des Profils festgelegt)
     machine_name: Optional[str] = None
-    config_fingerprint: Optional[str] = None   # Berechnung erst MP-3
+    config_fingerprint: Optional[str] = None   # wird beim Anlegen des Profils berechnet
     linuxcnc_version: Optional[str] = None
     last_scan_time: Optional[str] = None
     last_scan_mode: Optional[str] = None
@@ -282,7 +282,7 @@ class TargetInfo:
 
 @dataclass(frozen=True)
 class Reading:
-    """Ein von MP-2 gelieferter Maschinenwert (`value=None`: ermittelt versucht, nicht bestimmbar)."""
+    """Ein vom Reader gelieferter Maschinenwert (`value=None`: ermittelt versucht, nicht bestimmbar)."""
     value: object
     source_type: str
     source_ref: str = ""
@@ -593,10 +593,6 @@ class MachineProfile:
         """Definierte Parameter ohne Maschinen- und Benutzerwert (neue Parameter erscheinen hier)."""
         return [key for key, ev in self.evaluate_all().items() if ev.status == STATUS_UNKNOWN]
 
-    def missing_required(self) -> List[str]:
-        return [key for key, defn in self.registry.items()
-                if defn.required and self.evaluate(key).value is None]
-
     def acknowledge_exceedances(self, keys: Iterable[str], *, now: Optional[Callable[[], str]] = None) -> List[str]:
         """Vermerkt die ausdrueckliche Bestaetigung (nur fuers Speichern). Gibt die bestaetigten Schluessel zurueck.
 
@@ -613,7 +609,7 @@ class MachineProfile:
             self._touch(now)
         return done
 
-    # -- Aktualisierung der Maschinenwerte (MP-2/MP-8 liefern die Readings) -------
+    # -- Aktualisierung der Maschinenwerte (Reader und Scan liefern die Readings) -------
     def update_auto(self, readings: Mapping[str, Reading], *, scan_mode: str,
                     read_at: Optional[str] = None, now: Optional[Callable[[], str]] = None) -> UpdateReport:
         """Ersetzt ausschliesslich Maschinenwerte; Benutzerwerte bleiben unveraendert.

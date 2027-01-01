@@ -220,9 +220,9 @@ def update_parting_ready_state(handler, *args, **kwargs) -> None:
 def update_parting_mode_visibility(handler) -> None:
     def _widget(name):
         # Widgets aus den nachgeladenen Reiterdateien sind nicht immer als
-        # Attribut gebunden - dann ueber die Namenssuche. Befund 2026-10-01:
-        # im echten Panel war `handler.parting_mode` dabei None, die
-        # Modus-Sichtbarkeit galt immer als "Schruppen".
+        # Attribut gebunden - dann ueber die Namenssuche: im echten Panel ist
+        # `handler.parting_mode` sonst None, die Modus-Sichtbarkeit galte
+        # immer als "Schruppen".
         found = getattr(handler, name, None)
         lookup = getattr(handler, "_get_widget_by_name", None)
         if found is None and callable(lookup):
@@ -245,7 +245,7 @@ def update_parting_mode_visibility(handler) -> None:
     is_checked = getattr(allow_box, "isChecked", None)
     allow_undercut = bool(callable(is_checked) and is_checked())
     show_finishing = str(mode_value).strip().lower() in {"finish", "rough_finish"}
-    # Vorraeumen (2026-10-01): beim Schlichten mit "Hinterschnitt erlauben"
+    # Vorraeumen: beim Schlichten mit "Hinterschnitt erlauben"
     # raeumt das Schlichtwerkzeug nicht geschruppte Hinterschnitte/Freistiche
     # in begrenzten Zustellungen vor.
     show_preclear = show_finishing and allow_undercut
@@ -355,7 +355,7 @@ def init_contour_table(handler) -> None:
 
 def _bound_contour_index(handler) -> int:
     """Index des Kontur-Steps, dem das Formular gehoert, sonst -1 (Entwurf
-    einer neuen Kontur). Seit 2026-09-29 bestimmt die Formularbindung das
+    einer neuen Kontur). Die Formularbindung bestimmt das
     Ziel, nicht mehr die Listenzeile plus `_op_row_user_selected`."""
     idx = getattr(handler, "_active_form_operation_index", -1)
     operations = getattr(getattr(handler, "model", None), "operations", None) or []
@@ -380,7 +380,7 @@ def _sync_selected_contour_operation_or_restore(handler) -> None:
     """Kontur-Aenderung in den gebundenen Kontur-Step uebernehmen. Ein
     direkter Zellen-Text-Edit (`handle_contour_table_change()`) oder ein
     Kantentyp-Wechsel kann ueber eine ANDERE Zeile mit ungueltigem Text
-    scheitern (LES-052 Abschnitt 3, Audit 2026-09-21);
+    scheitern;
     `sync_form_to_operation()` rollt `op.params` dann zurueck, hier wird
     zusaetzlich die Tabelle aus dem unveraenderten Step wiederhergestellt.
     Dirty markiert `sync_form_to_operation()` bei inhaltlicher Aenderung."""
@@ -397,7 +397,7 @@ def _sync_selected_contour_operation_or_restore(handler) -> None:
 
 
 def handle_contour_new(handler) -> None:
-    """"Neue Kontur" (Funktionsaudit 2026-09-29): das Formular wird Entwurf
+    """"Neue Kontur": das Formular wird Entwurf
     einer neuen, leeren Kontur. Ein bisher bearbeiteter Step wird vorher
     abgeglichen und losgeloest (wie beim Reiterwechsel); danach leert die
     Aktion nur das Formular (Segmente, Name) - kein vorhandener Step wird
@@ -433,11 +433,11 @@ def handle_contour_add_segment(handler) -> None:
         return
     handler._init_contour_table()
     row = table.rowCount()
-    # Bedienfehler-Block 2026-10-05: das neue Segment beginnt und endet am
+    # Das neue Segment beginnt und endet am
     # aktuellen Konturende (Nullsegment), in beiden Eingabearten gleich -
-    # absolut der Endpunkt, inkrementell Delta 0/0. Bisher wurden die
-    # Rohwerte der Vorzeile kopiert; inkrementell entstand dadurch ein
-    # weiteres gleich langes Segment.
+    # absolut der Endpunkt, inkrementell Delta 0/0. Die Rohwerte der
+    # Vorzeile zu kopieren ergaebe inkrementell ein weiteres gleich langes
+    # Segment.
     mode_widget = getattr(handler, "contour_coord_mode", None)
     if mode_widget is not None and mode_widget.currentIndex() == 1:
         default_x = default_z = 0.0
@@ -529,10 +529,9 @@ def handle_contour_delete_segment(handler) -> None:
     if row < 0:
         return
     table.removeRow(row)
-    # SICHERHEITSFUND 2026-09-20 (LES-052 Abschnitt 3, bestaetigt und
-    # reproduziert): Loeschen der letzten verbleibenden Segmentzeile liess
-    # update_geometry() ueber build_contour_path() mit einem TypeError
-    # scheitern (siehe contour_logic.build_contour_variants()-Fix). Die
+    # Sicherheitsrelevant: Loeschen der letzten verbleibenden Segmentzeile laesst
+    # update_geometry() ueber build_contour_path() sonst mit einem TypeError
+    # scheitern. Die
     # Tabellenzeile war zu diesem Zeitpunkt aber schon entfernt - siehe
     # _sync_selected_contour_operation_or_restore() fuer die Wiederherstellung.
     _sync_selected_contour_operation_or_restore(handler)
@@ -590,21 +589,19 @@ def handle_contour_move_down(handler) -> None:
 
 
 def handle_contour_table_change(handler, *args, **kwargs) -> None:
-    # SICHERHEITSFUND 2026-09-21 (LES-052 Abschnitt 3, bestaetigt und
-    # reproduziert): ein direkter Zellen-Text-Edit auf eine nicht-numerische
+    # Sicherheitsrelevant: ein direkter Zellen-Text-Edit auf eine nicht-numerische
     # Eingabe (z. B. X/Z/Kantenmass) laesst finite_float() ueber
-    # _collect_contour_segments() mit einem ValueError scheitern - vorher
-    # unbehandelt, Tabelle blieb auf dem abgelehnten Text stehen, obwohl
-    # op.params bereits korrekt zurueckgerollt war, und nie dirty markiert.
+    # _collect_contour_segments() mit einem ValueError scheitern. Unbehandelt
+    # bliebe die Tabelle auf dem abgelehnten Text stehen, obwohl op.params
+    # bereits zurueckgerollt ist, und wuerde nie als geaendert markiert.
     _sync_selected_contour_operation_or_restore(handler)
     handler._update_contour_preview_temp()
     handler._sync_contour_edge_controls()
 
 
 def handle_contour_start_change(handler, *args, **kwargs) -> None:
-    """LES-052 Abschnitt 3 (Audit 2026-09-20, bestaetigter Fund):
-    contour_start_x/contour_start_z sind fachliche Kontur-Parameter (Teil
-    von `_collect_params(OpType.CONTOUR)`, siehe `ui_params.py`), waren
+    """contour_start_x/contour_start_z sind fachliche Kontur-Parameter (Teil
+    von `_collect_params(OpType.CONTOUR)`, siehe `ui_params.py`), sind
     aber nur an `_update_contour_preview_temp()` angebunden (siehe
     `lathe_easystep_handler.py`) - eine Aenderung aktualisierte damit
     ausschliesslich die Live-Vorschau, nie zuverlaessig das Modell eines
@@ -617,10 +614,8 @@ def handle_contour_start_change(handler, *args, **kwargs) -> None:
 
 def handle_contour_name_change(handler, *args, **kwargs) -> None:
     """Der Konturname identifiziert die Kontur fuer verweisende
-    ABSPANEN-Steps (`contour_name`). Anwenderpruefung 2026-09-29: das
-    Umbenennen der gebundenen Kontur liess diese Verweise auf dem alten
-    Namen stehen (Kontur danach nicht mehr auffindbar). Verweise ziehen
-    jetzt mit; ein leerer oder bereits von einer anderen Kontur belegter
+    ABSPANEN-Steps (`contour_name`). Beim Umbenennen der gebundenen Kontur
+    ziehen diese Verweise mit (sonst bliebe die Kontur nicht mehr auffindbar); ein leerer oder bereits von einer anderen Kontur belegter
     Name wird (noch) nicht uebernommen - beim Tippen eines neuen Namens
     koennen Zwischenstaende kurz kollidieren."""
     idx = _bound_contour_index(handler)
@@ -665,7 +660,7 @@ def handle_contour_edge_change(handler, *args, **kwargs) -> None:
     table = handler.contour_segments
     if table is not None and table.currentRow() >= 0:
         handler._write_contour_row(table.currentRow(), edge_text=edge_data, edge_size=edge_size)
-        # SICHERHEITSFUND 2026-09-21 (LES-052 Abschnitt 3): derselbe
+        # Derselbe
         # geteilte Fehlerfall wie handle_contour_table_change() - eine
         # ANDERE Zeile kann bereits ungueltigen Text enthalten, auch wenn
         # der hier geschriebene Kantenwert selbst immer aus begrenzten
@@ -742,7 +737,7 @@ def sync_contour_edge_controls(handler) -> None:
         handler.contour_edge_size.blockSignals(False)
 
 
-# --- Grafische Konturpunkt-Bearbeitung (2026-10-04) ---------------------------
+# --- Grafische Konturpunkt-Bearbeitung ---------------------------
 # Die Vorschau liefert Werkstueckkoordinaten (X Durchmesser, Z; bei aktivem
 # Fang bereits gerastert). Geschrieben wird ausschliesslich in die bestehenden
 # Kontur-Eingaben (Startpunkt, Tabellenzeilen) - danach laeuft derselbe Weg wie

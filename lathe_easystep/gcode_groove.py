@@ -257,9 +257,9 @@ def generate_groove_gcode(
     safe_z = finite_float(p.get("safe_z", 2.0), "GROOVE safe_z")
     lage = get_param_int(p, ["lage"], 0) or 0
     if lage == 3:
-        # LES-056: "Stirn - Gegenspindel (Z+)" stach auf der Hauptspindel von
+        # "Stirn - Gegenspindel (Z+)" stach auf der Hauptspindel von
         # der Stirnseite nach +Z in die Luft; die Gegenspindel ist nicht
-        # umgesetzt (LES-043) - vor der Ausgabe ablehnen.
+        # umgesetzt - vor der Ausgabe ablehnen.
         raise LocalizedValueError("message.groove.subspindle_face_unsupported")
 
     mode = get_param_int(p, ["mode", "groove_mode"])
@@ -286,7 +286,7 @@ def generate_groove_gcode(
     if wtool is None:
         wtool = wnut
     wtool = finite_float(wtool, "GROOVE Werkzeugbreite")
-    # Praxis-Audit 2026-10-02 (F8) / 19J: weicht die Plattenbreite der Werkzeugtabelle von der verwendeten Breite ab
+    # Weicht die Plattenbreite der Werkzeugtabelle von der verwendeten Breite ab
     # (Nutbreite ohne "Werkzeugbreite separat angeben", sonst die eingetragene Werkzeugbreite), stiche eine breitere
     # Platte in die Nutflanken bzw. bliebe die Nut zu schmal - EINE Pruefung (frueher zusaetzlich eine Warnung der
     # Programmpruefung fuer die eingetragene Breite), bestaetigungspflichtige Werkzeugwarnung.
@@ -295,7 +295,7 @@ def generate_groove_gcode(
     insert_width = float_or_none(getter("insert_width_mm") if callable(getter)
                                  else getattr(tool_info, "insert_width_mm", None))
     if insert_width is not None and insert_width > 0.0 and abs(insert_width - wtool) > 0.05:
-        # 19J-2: nur die EINGETRAGENE Werkzeugbreite ist als Korrektur angeboten (Tabellenwert); die Nutbreite ist
+        # Nur die EINGETRAGENE Werkzeugbreite ist als Korrektur angeboten (Tabellenwert); die Nutbreite ist
         # Werkstueckgeometrie und wird nie aus dem Werkzeug vorgeschlagen
         gate_unverified(settings, "message.groove.tool_width_differs" if manual_width
                         else "message.groove.insert_width_differs", tool=get_tool_number(p),
@@ -303,7 +303,7 @@ def generate_groove_gcode(
                         correction=(width_key, insert_width) if manual_width and width_key else None,
                         insert_width=insert_width, width=wtool)
 
-    # Abstich (Funktionsaudit 2026-09-29, Eingaben X0/Z0/X1/FR/SR/X2): Z ist die Kante des Fertigteils - die Stechbreite
+    # Abstich (Eingaben X0/Z0/X1/FR/SR/X2): Z ist die Kante des Fertigteils - die Stechbreite
     # liegt immer auf der Futterseite, die Fertiglaenge aendert sich nicht um
     # eine halbe Werkzeugbreite; das Ende ist ein Enddurchmesser.
     is_parting = str(p.get("process_type") or "").strip().lower() == "parting" and lage == 0 and mode == 0
@@ -316,7 +316,7 @@ def generate_groove_gcode(
             c_val = groove_center_from_ref(finite_float(p.get("z", 0.0) or 0.0, "GROOVE z"), wnut, ref)
         else:
             # Stirneinstich: Breitenachse X ist Durchmesser - Flankenbezug um
-            # die halbe RADIALE Nutbreite = wnut im Durchmesser (LES-056).
+            # die halbe RADIALE Nutbreite = wnut im Durchmesser.
             c_val = groove_center_from_ref(finite_float(p.get("diameter", 0.0) or 0.0, "GROOVE diameter"), 2.0 * wnut, ref)
 
     a_start = get_param_float(p, ["A_start", "Astart", "start"], None)
@@ -373,7 +373,7 @@ def generate_groove_gcode(
         if lage == 1:
             validate_internal_x_limit(settings, [a_start, a_end], op_label="Inneneinstich")
     else:
-        # LES-056 (2026-09-29, rs274-/Materialmodell-Nachweis): beim
+        # Beim
         # Stirneinstich ist die Breitenachse X ein Durchmesser. Werkzeug-/
         # Nutbreite, Ueberdeckung und Spanbruch-Amplitude sind Radialmasse
         # und muessen verdoppelt werden - sonst wurde die Ringnut mit einem
@@ -404,7 +404,7 @@ def generate_groove_gcode(
         raise ValueError("GROOVE: Start und Ende fallen nach Ausgaberundung zusammen.")
     if wtool > wnut + 0.0001:
         raise ValueError("GROOVE: Werkzeug ist breiter als die Nut.")
-    # Sicherheitsblock 2026-10-04: der Spanbruch (o200) pendelt in jeder
+    # der Spanbruch (o200) pendelt in jeder
     # Breitenspalte um +/- Amplitude quer zur Zustellung. An den aeusseren
     # Spalten liegt die Plattenkante bereits an der Nutflanke - das Pendeln
     # schnitt die Flanken bisher um die volle Amplitude nach (Nut 2 x
@@ -439,8 +439,18 @@ def generate_groove_gcode(
         validate_internal_x_limit(settings, [a_approach], op_label="Inneneinstich")
 
     groove_lo, groove_hi = c_val - 0.5 * wnut, c_val + 0.5 * wnut
+    stock_geometry = settings.get("_stock_geometry")
+    if stock_geometry is not None and not stock_geometry.is_round and mode == 0:
+        # Einstichgrund/Abstich gegen den aktuellen Materialzustand (nicht rotationssymmetrisches Rohteil)
+        from . import stock_state
+        if lage == 1:
+            findings = stock_state.inner_groove(stock_geometry, settings, 0, a_end, groove_lo, groove_hi)
+        else:
+            findings = stock_state.external_groove(stock_geometry, settings, 0, a_start, a_end, groove_lo, groove_hi, is_parting)
+        for item in findings:
+            stock_state.report(settings, item)
     if mode == 0 and lage == 0:
-        # F3 (Praxis-Audit 2026-10-02): o210 faehrt jede Breitenspalte im
+        # o210 faehrt jede Breitenspalte im
         # Eilgang auf den Anfahrdurchmesser und versetzt dort seitlich. Er muss
         # ueber die ganze Nutbreite ausserhalb des bekannten Materials liegen
         # (Rohteil abzueglich der erfassten Strecken vorheriger Steps; nichts
@@ -554,7 +564,7 @@ def generate_groove_gcode(
             lines.append(f"G0 X{a_approach:.3f}")
     else:
         lines.append(o220_call(a_approach, a_end, f_plunge, f_sweep, finish))
-    # LES-022 (dritte Etappe): der o220-Zyklus stuft die Nutbreite in einer
+    # Der o220-Zyklus stuft die Nutbreite in einer
     # datenabhaengigen Reihenfolge (0, +stepW, -stepW, +2*stepW, ...) bis zum
     # Ueberschreiten von omin/omax - die real erreichte Endposition auf der
     # Breitenachse (Z bei mode 0, X sonst) haengt vom genauen Verhaeltnis aus

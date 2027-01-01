@@ -2,7 +2,7 @@ from __future__ import annotations
 
 """Schmale View-Schnittstelle auf die Step-Liste (listOperations).
 
-LES-024: buendelt die bisher ueber sechs Module verstreuten direkten
+Buendelt die direkten
 Zugriffe auf ``handler.list_ops`` (QListWidget) hinter benannten Methoden,
 damit Fachlogik (ui_dirty/ui_flow/ui_persistence/ui_preview/ui_program/
 ui_selection) nicht mehr wissen muss, dass die Step-Liste ein Qt-Widget

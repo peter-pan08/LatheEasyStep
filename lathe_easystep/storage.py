@@ -14,7 +14,7 @@ STEP_FILE_PATH_KEY = "__step_file_path"
 PROGRAM_FILE_PATH_KEY = "__program_file_path"
 GCODE_FILE_PATH_KEY = "__gcode_file_path"
 
-# LES-053: zentrale, einzige Quelle der aktuellen Programm-/Step-Dateiformat-
+# Zentrale, einzige Quelle der aktuellen Programm-/Step-Dateiformat-
 # version. Programm- und Step-Dateien teilen sich denselben Versionszaehler
 # und dieselbe Migrationskette (_MIGRATIONS) - eine Step-Datei ist inhaltlich
 # dieselbe Operation-Form wie ein Eintrag in operations[] einer Programmdatei.
@@ -22,7 +22,7 @@ CURRENT_FORMAT_VERSION = 7
 
 
 def _migrate_v1_to_v2(payload: Dict[str, object]) -> Dict[str, object]:
-    """v1 -> v2: LES-032-Werkzeug-Snapshot (params["tool_snapshot"]) wird ab
+    """v1 -> v2: Werkzeug-Snapshot (params["tool_snapshot"]) wird ab
     hier von Speicherpfaden optional geschrieben und beim Laden ausgewertet.
     Rein additiv fuer bestehende Daten - kein Feld wird umbenannt, entfernt
     oder umgedeutet. Migriert v1-Operationen bekommen ABSICHTLICH keinen
@@ -39,7 +39,7 @@ def _migrate_v1_to_v2(payload: Dict[str, object]) -> Dict[str, object]:
 
 def _parting_v2_to_v3(params: Dict[str, object]) -> None:
     """Abstich bis v2: Z mit waehlbarem Bezug (Mitte/linke/rechte Flanke) und
-    radiale Tiefe. Ab v3 (Funktionsaudit 2026-09-29, Eingaben X0/Z0/X2): Z ist die Kante des Fertigteils - die Stechbreite
+    radiale Tiefe. Ab v3 (Eingaben X0/Z0/X2): Z ist die Kante des Fertigteils - die Stechbreite
     liegt immer auf der Futterseite - und das Ende ist ein Enddurchmesser.
     Umgerechnet so, dass der Werkzeugweg identisch bleibt."""
     def _num(key, default=0.0):
@@ -100,7 +100,7 @@ def _migrate_v3_to_v4(payload: Dict[str, object]) -> Dict[str, object]:
 
 
 def _migrate_v4_to_v5(payload: Dict[str, object]) -> Dict[str, object]:
-    """v4 -> v5 (2026-10-18): das Fasenmass der Kontur gilt jetzt in Werkstueckmass - gleiche Schenkel radial/axial
+    """v4 -> v5: das Fasenmass der Kontur gilt jetzt in Werkstueckmass - gleiche Schenkel radial/axial
     (Fase 1 an der Stirn = 1 mm radial, X-Durchmesser 2 mm, und 1 mm axial). Bis v4 wurde es entlang der Segmente in
     Durchmesserkoordinaten abgetragen (dort 0,5 mm radial x 1 mm axial). Damit ein altes Programm nach dem Update kein
     anderes Werkstueck erzeugt, werden seine Konturfasen zur Kantenart "chamfer_legacy" (alte Berechnung, in der
@@ -155,7 +155,7 @@ def _migrate_contour_relief_features(entry: Dict[str, object]) -> None:
 
 
 def _migrate_v5_to_v6(payload: Dict[str, object]) -> Dict[str, object]:
-    """v5 -> v6 (2026-10-21, 19I-4): der Gewindefreistich ist jetzt der DIN-76-1-Freistich aus `din76_feature` mit der
+    """v5 -> v6: der Gewindefreistich ist jetzt der DIN-76-1-Freistich aus `din76_feature` mit der
     Wahl Kein / Normal / Kurz (`relief_mode` "off"/"normal"/"short") statt der alten Rechteck-/Presetgeometrie mit
     Normlabel. Es gibt keinen Legacy-Modus: die alte Geometrie wird nie weiterverwendet, beim Erzeugen wird die neue
     Geometrie gegen die Kontur geprueft (Bauraumpruefung mit Vorschlaegen, NC gesperrt bei Konflikt).
@@ -197,7 +197,7 @@ def _migrate_v5_to_v6(payload: Dict[str, object]) -> Dict[str, object]:
 
 
 def _migrate_v6_to_v7(payload: Dict[str, object]) -> Dict[str, object]:
-    """v6 -> v7 (2026-12-08, 20D/MP-7): optionale Maschinenprofil-Referenz `machine_ref` auf Programmebene
+    """v6 -> v7: optionale Maschinenprofil-Referenz `machine_ref` auf Programmebene
     (`{"profile_id", "profile_name", "config_fingerprint", "kind"}`, keine Maschinenwerte). Rein additiv: aeltere
     Programme und Steps haben keine Referenz und bekommen auch keine - es wird NIE eine Maschine geraten oder
     automatisch zugeordnet. Beim Oeffnen aendert sich die Datei nicht (Migration nur im Speicher)."""
@@ -295,7 +295,7 @@ def program_file_meta(
     for idx, op in enumerate(operations or []):
         if getattr(op, "op_type", None) == OpType.PROGRAM_HEADER:
             continue
-        # Seit 2026-09-29 sind Steps nicht mehr mit Step-Dateien verknuepft;
+        # Steps sind nicht mehr mit Step-Dateien verknuepft;
         # Eintraege ohne Pfad (= jeder Step) werden nicht mehr geschrieben.
         if not step_file_path(op):
             continue
@@ -336,12 +336,12 @@ def parse_program_payload(
 
 
 def parse_step_payload(data: Dict[str, object]) -> Dict[str, object]:
-    """Zentraler Ladeweg fuer Step-Dateien (LES-053), analog zu
+    """Zentraler Ladeweg fuer Step-Dateien, analog zu
     `parse_program_payload()`. Eine fehlende "version" wird - ausdruecklich
     und ausschliesslich fuer Step-Dateien, nicht fuer Programmdateien -
     als historisches Step-v1 behandelt: das ist das einzige Step-Dateiformat,
-    das je geschrieben wurde (vor LES-053 gab es dort ueberhaupt kein
-    Versionsfeld), keine Formaterkennung anhand anderer vorhandener Felder."""
+    das je geschrieben wurde (in Step-Dateien gab es zuvor
+    kein Versionsfeld), keine Formaterkennung anhand anderer vorhandener Felder."""
     validate_finite_data(data, "Step-Datei")
     if "version" not in data:
         data = deepcopy(data)

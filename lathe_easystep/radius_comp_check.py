@@ -39,13 +39,13 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 NC_RESOLUTION_MM = 0.001                    # Ausgabeaufloesung (`:.3f`)
 GEOMETRY_MARGIN_MM = 2.0 * NC_RESOLUTION_MM  # harte Grenze: Rundungsunsicherheit von Laengen und Radien
-# Reserve (kalibriert 2026-10-15, lokal rs274 + Schneidenkreismodell, r 0,05..1,2, beide Richtungen, schraege Boegen
+# Reserve (kalibriert mit rs274 + Schneidenkreismodell, r 0,05..1,2, beide Richtungen, schraege Boegen
 # mit I/K-Rundung): rs274 akzeptiert jeden Versatzbogen bzw. jede Restlaenge ab +0,0005 mm, lehnt negative ab und
-# entscheidet bei genau 0 zufaellig (Gleitkommarauschen); Ueberabtrag hoechstens 0,0005 mm. Die bisherigen 0,05 / 0,01
-# waren dadurch nicht begruendet - es bleibt die harte Grenze `GEOMETRY_MARGIN_MM` (4-fach ueber der kleinsten
+# entscheidet bei genau 0 zufaellig (Gleitkommarauschen); Ueberabtrag hoechstens 0,0005 mm. Groessere Reserven (z. B. 0,05 / 0,01)
+# waeren dadurch nicht begruendet - es bleibt die harte Grenze `GEOMETRY_MARGIN_MM` (4-fach ueber der kleinsten
 # gemessenen Annahme, zwei Ausgabeschritte).
-RESERVE_OFFSET_ARC_MM = GEOMETRY_MARGIN_MM  # Versatzbogen R - r mindestens (bis 2026-10-15: 0,05)
-RESERVE_REMAINING_MM = GEOMETRY_MARGIN_MM   # Restlaenge eines Segments (bis 2026-10-15: 0,01)
+RESERVE_OFFSET_ARC_MM = GEOMETRY_MARGIN_MM  # Versatzbogen R - r mindestens
+RESERVE_REMAINING_MM = GEOMETRY_MARGIN_MM   # Restlaenge eines Segments
 # Ersatzkehle fuer nicht erreichbare konkave Boegen (R <= r): R' = r + FILLET_MARGIN_MM. Zwei harte Grenzen, damit der
 # ausgegebene Versatzbogen trotz Rundung der Koordinaten (bis ~0,0007) sicher ueber der harten Grenze liegt.
 FILLET_MARGIN_MM = 2.0 * GEOMETRY_MARGIN_MM
@@ -62,7 +62,7 @@ KIND_REVERSAL = "reversal"
 KIND_ENTRY = "entry"
 KIND_EXIT = "exit"                      # Abwahlweg (programmiert) nicht laenger als 2r
 KIND_EXIT_GOUGE = "exit_gouge"          # Schneidenmittelpunkt-Weg der Abwahl unterschreitet r zur Kontur (Überabtrag)
-KIND_ENTRY_GOUGE = "entry_gouge"        # dasselbe fuer die Eintrittsbewegung nach G41.1/G42.1 (2026-10-15)
+KIND_ENTRY_GOUGE = "entry_gouge"        # dasselbe fuer die Eintrittsbewegung nach G41.1/G42.1
 
 # Einordnung eines Befunds (wird bis in die Meldung getragen):
 BASIS_GEOMETRY = "geometry"   # nachweislich unmoeglich: Versatzbogen <= 0 bzw. Segment ganz aufgebraucht, falsche Seite, ...
@@ -223,10 +223,10 @@ def _exit_centre_path(prims: List[Tuple[int, _Prim]], tool_normal, ex: _Prim, r:
 
 
 def _exit_clearance(prims: List[Tuple[int, _Prim]], tool_normal, ex: _Prim, r: float, orientation: int) -> float:
-    """Kleinster Abstand des Mittelpunktwegs der Abwahl zur geschuetzten Grenze (2026-10-15): die korrigierte
+    """Kleinster Abstand des Mittelpunktwegs der Abwahl zur geschuetzten Grenze: die korrigierte
     Kontur selbst UND ihre Verlaengerung ueber das Konturende hinaus (Tangente am Ende). Hinter dem Ende ist der
     Materialstand hier nicht bekannt - es wird nicht angenommen, dass er frei ist (z. B. Endwand einer Innenkontur,
-    hinter der noch Material steht: lokaler Befund fg008, Q1, r=0,4: Kreis 0,27 mm hinter der Endwand).
+    hinter der noch Material steht: Beispiel Q1, r=0,4: Kreis 0,27 mm hinter der Endwand).
     Der Kreis (Radius r) bleibt genau dann ausserhalb, wenn dieser Abstand nicht kleiner als r ist: der Weg beginnt
     tangential (Abstand r) auf der freien Seite und muesste die Grenze sonst kreuzen. Die Verlaengerung ist so lang
     gewaehlt, dass der Kreis entlang des ganzen Wegs keinen weiter entfernten Punkt erreichen kann."""
@@ -242,14 +242,14 @@ def _exit_clearance(prims: List[Tuple[int, _Prim]], tool_normal, ex: _Prim, r: f
 
 def _entry_clearance(prims: List[Tuple[int, _Prim]], tool_normal, r: float, orientation: int,
                      extension: bool = False, air: int = 0) -> float:
-    """Eintritt (2026-10-15, Spiegelbild der Abwahl; lokal mit rs274 belegt): der Mittelpunkt faehrt von Start +
+    """Eintritt (Spiegelbild der Abwahl; lokal mit rs274 belegt): der Mittelpunkt faehrt von Start +
     Versatz(Q) (Steuerpunkt vor G41.1/G42.1) gerade zum korrigierten Konturanfang P0 + r*Normale des ersten
     Kontursegments. Kleinster Abstand dieses Wegs zur Kontur (ohne die Eintrittsbewegung selbst) und zu ihrer
     Verlaengerung rueckwaerts ueber den Konturanfang hinaus, wenn `extension` (Konturanfang im Werkstueck, z. B.
     rueckwaerts an einer Endwand: Material davor nicht als frei angenommen; vor der Stirn liegt er in Luft).
-    Befund: rueckwaerts an einer Endwand mit Q1/Q4/Q5/Q6/Q8 lag der Startmittelpunkt hinter der Wand (bis 0,48 mm).
+    Beobachtung: rueckwaerts an einer Endwand mit Q1/Q4/Q5/Q6/Q8 lag der Startmittelpunkt hinter der Wand (bis 0,48 mm).
     `air`: so viele Elemente nach der Eintrittsbewegung liegen in Luft und sind keine Materialgrenze (aussen die Anfahrt
-    entlang Rohteil-Ø vor der Rohteilstirn, wenn der Konturanfang unter dem Rohteil liegt; 2026-10-16)."""
+    entlang Rohteil-Ø vor der Rohteilstirn, wenn der Konturanfang unter dem Rohteil liegt)."""
     entry, first = prims[0][1], prims[1][1]
     d_r, d_z = _centre_offset(r, orientation)
     c0 = (entry.start[0] + d_r, entry.start[1] + d_z)
@@ -296,8 +296,8 @@ def entry_overcut_mm(primitives: Sequence[Dict[str, object]], radius_mm: float, 
 
 def exit_overcut_limit_mm() -> float:
     """Zulaessige Eindringtiefe des Schneidenkreises beim Abwahlweg: nur die Rundungsunsicherheit der 3-Stellen-
-    Ausgabe (`GEOMETRY_MARGIN_MM`). Bis 2026-10-15 `0,6*r + 0,002` - lokal widerlegt (fg008: 0,27 mm axialer
-    Ueberabtrag an der fertigen Endwand bei r=0,4 zugelassen); ein Bruchteil von r ist kein Massnachweis."""
+    Ausgabe (`GEOMETRY_MARGIN_MM`). Ein Bruchteil von r wie `0,6*r + 0,002` ist nicht zulaessig (es liesse bei r=0,4 einen axialen
+    Ueberabtrag von 0,27 mm an der fertigen Endwand zu); ein Bruchteil von r ist kein Massnachweis."""
     return GEOMETRY_MARGIN_MM
 
 
@@ -310,7 +310,7 @@ def _exit_gouge(prims: List[Tuple[int, _Prim]], tool_normal, ex: _Prim, r: float
 
 def reachable_concave_fillets(primitives: Sequence[Dict[str, object]], radius_mm: float, left: bool,
                               margin: float = FILLET_MARGIN_MM) -> Tuple[List[Dict[str, object]], List[Dict[str, float]]]:
-    """Erreichbare Kontur an konkaven Boegen, die der Schneidenradius nicht ausarbeiten kann (2026-10-15).
+    """Erreichbare Kontur an konkaven Boegen, die der Schneidenradius nicht ausarbeiten kann.
 
     Ein konkaver Bogen (Werkzeug auf der Mittelpunktseite) mit R - r unter der harten Grenze (also R <= r, auch R = r,
     bei dem rs274 nur zufaellig annimmt) zwischen zwei Geraden wird durch einen Bogen
@@ -402,7 +402,7 @@ def check_internal_relief_compensation(primitives: Sequence[Dict[str, object]], 
     Grenzen: hart = GEOMETRY_MARGIN_MM; mit `reserve` zusaetzlich die nicht kalibrierte Reserve (Treffer
     dann `hard=False`). `exit_margin`: Marge der Abwahllaenge ueber 2r (Freistich: GEOMETRY_MARGIN_MM; Innenschlichten
     ohne Freistich 0 = bestehende Generatorregel, lokal mit rs274 bestaetigt: 0,8005 mm bei r=0,4 akzeptiert; None =
-    keine Laengenregel, nur der Mittelpunktweg - Aussenschlichten 2026-10-16: LinuxCNC kennt keine Mindestlaenge der
+    keine Laengenregel, nur der Mittelpunktweg - beim Aussenschlichten: LinuxCNC kennt keine Mindestlaenge der
     Abwahl, nur des Eintritts)."""
     r = float(radius_mm)
     prims = _prims(primitives)
@@ -418,7 +418,7 @@ def check_internal_relief_compensation(primitives: Sequence[Dict[str, object]], 
         n = _left(t)
         return n if left else (-n[0], -n[1])
 
-    # Seite an der Kontur, nicht an der Eintrittsbewegung (2026-10-16: aussen rueckwaerts faehrt der Eintritt axial
+    # Seite an der Kontur, nicht an der Eintrittsbewegung (aussen rueckwaerts faehrt der Eintritt axial
     # von vorn zum hinteren Konturanfang - laengste axiale Strecke, aber in Luft und nicht Teil der Kontur).
     side_prims = prims[1:] if entry and len(prims) > 1 else prims
     axial = [(prim, idx) for idx, prim in side_prims if prim.kind == "line" and abs(prim.t_start[0]) < 1e-9]
@@ -484,13 +484,13 @@ def check_internal_relief_compensation(primitives: Sequence[Dict[str, object]], 
                 length = (prim.radius + r) * prim.sweep
         remaining = length - consumed[k][0] - consumed[k][1]
         # Nur Verbrauch durch konkave Ecken begrenzt die Restlaenge; ein unverbrauchtes Kurzsegment (z. B. 0,001 mm
-        # Rundungsrest zwischen Anfahrt und konvexer Kante, 2026-10-16) hat keinen Versatzschnittpunkt.
+        # Rundungsrest zwischen Anfahrt und konvexer Kante) hat keinen Versatzschnittpunkt.
         if consumed[k][0] + consumed[k][1] > 0.0 and remaining < seg_reserve:
             return CompProblem(KIND_SEGMENT_CONSUMED, idx, 2.0 * prim.start[0], prim.start[1],
                                consumed[k][0] + consumed[k][1] + seg_reserve, length, hard=remaining < seg_floor,
                                basis=_basis(remaining, seg_floor))
     # Ueberabtrag beim Eintritt und beim Abwahlweg zuletzt: eine bereits nicht korrigierbare Kontur (Bogen, Segment)
-    # bleibt die gemeldete Ursache, wie vor 2026-10-15.
+    # bleibt die gemeldete Ursache.
     if entry and len(prims) >= 2:
         clearance = _entry_clearance(prims, tool_normal, r, orientation, entry_extension, entry_air)
         if r - clearance > exit_overcut_limit_mm():
@@ -498,7 +498,7 @@ def check_internal_relief_compensation(primitives: Sequence[Dict[str, object]], 
             return CompProblem(KIND_ENTRY_GOUGE, idx0, 2.0 * first.start[0], first.start[1], r, clearance)
     if ex is not None:
         # Grenze ist die Kontur, nicht die Eintrittsbewegung (Luft; aussen rueckwaerts kreuzt der radiale Abwahlweg
-        # an der Stirn die axiale Eintrittsstrecke - 2026-10-16)
+        # an der Stirn die axiale Eintrittsstrecke)
         gouge = _exit_gouge(prims[1:] if entry and len(prims) > 1 else prims, tool_normal, ex, r, orientation)
         if gouge is not None:
             return CompProblem(KIND_EXIT_GOUGE, len(prims), 2.0 * ex.start[0], ex.start[1], r, gouge)

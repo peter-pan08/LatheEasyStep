@@ -1,4 +1,4 @@
-"""Backengrenze ZB (Praxis-Audit F7, Definition des Anwenders 2026-10-02).
+"""Backengrenze ZB.
 
 ZB ist die Z-Position, an der - von Z0 aus gesehen - die Spannbacken
 beginnen. Fuer die Aussenbearbeitung ist sie eine harte Z-Grenze: kein Teil
@@ -21,15 +21,15 @@ import math
 import re
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .gcode_utils import float_or_none, get_tool_number, is_internal_side
+from .gcode_utils import float_or_none, is_internal_side
 from .model import Operation, OpType
 
 Point = Tuple[float, float]  # (Radius, Z)
 
 # "jaw_clearance": Sicherheitsrand um Futter und Backen fuer die Futter-
 # Sperrzone (radial und axial). Nicht der Sicherheitsabstand SC des
-# Programmkopfs (Eilgang-Abstand zum Werkstueck) - bis 2026-09-30 hiessen
-# beide "sc", und das Preset schrieb den Futterrand in das SC-Feld.
+# Programmkopfs (Eilgang-Abstand zum Werkstueck); beide duerfen nicht
+# dasselbe Feld "sc" teilen, sonst schriebe das Preset den Futterrand dorthin.
 CHUCK_PRESETS: Dict[int, Dict[str, float]] = {
     80: {"jaw_depth_z": 18.0, "jaw_band": 12.0, "jaw_clearance": 1.5},
     100: {"jaw_depth_z": 22.0, "jaw_band": 14.0, "jaw_clearance": 2.0},

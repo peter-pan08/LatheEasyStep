@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .model import OpType
+from .ui_visibility import HIDDEN_OP_TYPES
 from .ui_step_list_view import StepListView
 
 
@@ -36,8 +37,7 @@ def update_operation_action_button_states(handler) -> None:
 
 
 def release_form_binding(handler, op_type: str | None = None) -> None:
-    """Formular vom bisher bearbeiteten Step loesen (Anwenderpruefung
-    2026-09-29).
+    """Formular vom bisher bearbeiteten Step loesen .
 
     Das Formular gehoert genau dem in der Step-Liste ausgewaehlten Step
     (`_active_form_operation_index`) oder - ohne Auswahl - keinem Step
@@ -147,6 +147,12 @@ def handle_selection_change(handler, row: int) -> None:
         if row < 0 or row >= len(handler.model.operations):
             return
         op = handler.model.operations[row]
+        if getattr(op, "op_type", None) in HIDDEN_OP_TYPES:
+            # Schritt einer nicht angebotenen Bearbeitungsart (Keilnut): bleibt unveraendert, ohne Reiter und
+            # ohne Formularbindung - nur auswaehlbar zum Loeschen/Verschieben; kein Formularwert wird zurueckgeschrieben.
+            handler._active_form_operation_index = -1
+            handler._refresh_preview()
+            return
         if handler.tab_params:
             type_to_tab = {
                 OpType.PROGRAM_HEADER: 0,

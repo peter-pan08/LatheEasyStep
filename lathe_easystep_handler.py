@@ -4,46 +4,27 @@ from __future__ import annotations
 
 import json
 import time
-import builtins
 
-import math
 import os
 import re
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 from weakref import WeakSet
 
 from qtpy import QtCore, QtGui, QtWidgets
-from qtvcp.core import Action
 import logging
 from lathe_easystep.jaw_limit import CHUCK_PRESETS as _JAW_CHUCK_PRESETS, CHUCK_PROFILE_MODIFIERS as _JAW_CHUCK_PROFILE_MODIFIERS
 from lathe_easystep.ui_header import collect_program_header
 from lathe_easystep.ui_contour_input import collect_contour_segments
 from lathe_easystep.ui_thread import apply_thread_preset, populate_thread_standard_options
 from lathe_easystep.comments import update_auto_comment
-from lathe_easystep.ui_tooltips import _TooltipRelay, set_tooltip_deep, fallback_tooltip_text, apply_registered_tooltips
+from lathe_easystep.ui_tooltips import set_tooltip_deep, fallback_tooltip_text, apply_registered_tooltips
 from lathe_easystep.dirty_state import DirtyState
 from lathe_easystep.model import OpType, Operation, ProgramModel
 from lathe_easystep.runtime_state import RuntimeState
 from lathe_easystep.tool_table_state import ToolTableState
-from lathe_easystep.gcode_utils import is_internal_side
 from lathe_easystep.tools import Tool, parse_tool_table
-from lathe_easystep.persistence import (
-    build_program_data as build_program_data_payload,
-    operation_to_step_data,
-    step_data_to_operation,
-)
-from lathe_easystep.storage import (
-    GCODE_FILE_PATH_KEY,
-    PROGRAM_FILE_PATH_KEY,
-    STEP_FILE_PATH_KEY,
-    normalized_file_path,
-    parse_program_payload,
-    program_file_meta,
-    set_step_file_path,
-    step_file_path,
-    step_filename_stem,
-)
+from lathe_easystep.persistence import operation_to_step_data, step_data_to_operation
+from lathe_easystep.storage import normalized_file_path, program_file_meta, set_step_file_path, step_filename_stem
 from lathe_easystep.ui_program import (
     apply_program_header_to_handler,
     sync_form_to_operation,
@@ -90,6 +71,8 @@ from lathe_easystep.ui_contour import (
 )
 from lathe_easystep.ui_groove import render_groove_diagrams, setup_groove_tab_ui, update_groove_tab_ui
 from lathe_easystep.ui_visibility import (
+    apply_unsupported_controls,
+    hide_unsupported_tabs,
     apply_chuck_safety_preset,
     apply_machine_profile_preset,
     apply_unit_suffix,
@@ -117,8 +100,8 @@ from lathe_easystep.ui_flow import (
     handle_new_program,
     handle_param_change,
     refresh_operation_list,
+    retranslate_step_list,
     renumber_operations,
-    tool_change_position_lines,
 )
 from lathe_easystep.tool_logic import (
     build_insert_geometry,
@@ -132,7 +115,6 @@ from lathe_easystep.tool_logic import (
     tool_orientation_angle,
 )
 from lathe_easystep.ui_persistence import (
-    write_step_file,
     build_program_data,
     handle_load_program,
     handle_load_step,
@@ -154,6 +136,7 @@ from lathe_easystep.ui_tools import (
     refresh_tool_table_display,
     on_tool_preview_calibration_changed,
     populate_tool_combos,
+    retranslate_tool_combo_placeholders,
     render_tool_placeholder,
     reposition_tool_preview_widgets,
     style_tool_preview_label,
@@ -162,7 +145,6 @@ from lathe_easystep.ui_tools import (
 )
 from lathe_easystep.ui_widgets import ensure_core_widgets
 from lathe_easystep.ui_lifecycle import bootstrap_widget_refs, finalize_ui_ready
-from lathe_easystep.ui_advanced import ensure_advanced_widgets
 from lathe_easystep.ui_dirty import (
     clear_dirty_operation,
     clear_program_dirty,
@@ -193,9 +175,8 @@ from lathe_easystep.presets import (
     validate_thread_preset_data,
 )
 from lathe_easystep.translations import TRANSLATIONS
-from lathe_easystep.ui_registry import COMBO_ITEM_REGISTRY, PANEL_WIDGET_NAMES, TAB_TITLE_KEYS, TAB_TRANSLATIONS, UI_TEXT_KEYS, UI_TOOLTIP_KEYS, _looks_like_panel_widget
+from lathe_easystep.ui_registry import COMBO_ITEM_REGISTRY, PANEL_WIDGET_NAMES, UI_TEXT_KEYS, _looks_like_panel_widget
 from lathe_easystep.ui_static import apply_ui_static_translations
-from lathe_easystep.ui_split import load_split_tab_uis
 
 # Module logger for non-instantiated contexts
 _LOGGER = logging.getLogger(__name__)
@@ -225,309 +206,9 @@ TAB_ORDER = [
     "tabKeyway",
     "tabRelief",
 ]
-TEXT_TRANSLATIONS = {
-    "label_prog_npv": {"de": "Nullpunktverschiebung", "en": "Work Offset"},
-    "label_prog_unit": {"de": "Maßeinheit", "en": "Units"},
-    "label_prog_shape": {"de": "Rohteilform", "en": "Stock Shape"},
-    "label_prog_xa": {"de": "XA Außendurchmesser (mm)", "en": "XA Outer Diameter (mm)"},
-    "label_prog_xi": {"de": "XI Innendurchmesser (mm)", "en": "XI Inner Diameter (mm)"},
-    "label_prog_za": {"de": "ZA Anfangsmaß (mm)", "en": "ZA Start Z (mm)"},
-    "label_prog_zi": {"de": "ZI Endmaß (mm)", "en": "ZI End Z (mm)"},
-    "label_prog_zb": {"de": "ZB Bearbeitungsmaß (mm)", "en": "ZB Machining Z (mm)"},
-    "label_prog_w": {"de": "Breite W (mm)", "en": "Width W (mm)"},
-    "label_prog_l": {"de": "Länge L (mm)", "en": "Length L (mm)"},
-    "label_prog_n": {"de": "Kantenanzahl N", "en": "Edge Count N"},
-    "label_prog_sw": {"de": "Schlüsselweite SW (mm)", "en": "Key Width SW (mm)"},
-    "label_prog_retract_mode": {"de": "Rückzug", "en": "Retract"},
-    "label_prog_xra": {"de": "XRA äußere Rückzugsebene (mm)", "en": "XRA Outer Retract Plane (mm)"},
-    "label_prog_xri": {"de": "XRI innere Rückzugsebene (mm)", "en": "XRI Inner Retract Plane (mm)"},
-    "label_prog_zra": {"de": "ZRA äußere Rückzugsebene (mm)", "en": "ZRA Outer Retract Plane (mm)"},
-    "label_prog_zri": {"de": "ZRI innere Rückzugsebene (mm)", "en": "ZRI Inner Retract Plane (mm)"},
-    "label_prog_xt": {"de": "Werkzeugwechsel XT (mm)", "en": "XT Tool Change (mm)"},
-    "label_prog_zt": {"de": "Werkzeugwechsel ZT (mm)", "en": "ZT Tool Change (mm)"},
-    "label_prog_sc": {"de": "Sicherheitsabstand SC (mm)", "en": "Safety Clearance SC (mm)"},
-    "label_prog_chuck_size": {"de": "Spannfutter", "en": "Chuck Size"},
-    "label_prog_machine_profile": {"de": "Maschinenprofil", "en": "Machine Profile"},
-    "label_prog_chuck_part_type": {"de": "Werkstücktyp", "en": "Workpiece Type"},
-    "label_prog_chuck_grip_mode": {"de": "Spannart", "en": "Clamping Mode"},
-    "label_prog_chuck_profile": {"de": "Spannprofil", "en": "Chuck Profile"},
-    "label_prog_chuck_x_min": {"de": "No-Go X min (mm)", "en": "No-go X min (mm)"},
-    "label_prog_chuck_x_max": {"de": "No-Go X max (mm)", "en": "No-go X max (mm)"},
-    "label_prog_chuck_z_limit": {"de": "No-Go Z Grenze (mm)", "en": "No-go Z limit (mm)"},
-    "label_prog_s1": {"de": "max. Drehzahl S1 (U/min)", "en": "Max Spindle S1 (RPM)"},
-    "label_prog_s3": {"de": "max. Drehzahl S3 (U/min)", "en": "Max Spindle S3 (RPM)"},
-    "program_has_subspindle": {"de": "Gegenspindel vorhanden", "en": "Subspindle available"},
-    "label_prog_name": {"de": "Programmname", "en": "Program Name"},
-    "label_language": {"de": "Sprache", "en": "Language"},
-    "label_program_spindle_mode": {"de": "Spindelmodus", "en": "Spindle Mode"},
-    "label_program_spindle_max_rpm": {"de": "CSS Max-RPM", "en": "CSS max RPM"},
-    "label_program_park_mode": {"de": "Parkmodus", "en": "Park Mode"},
-    "label_program_toolchange_coords": {"de": "Werkzeugwechsel-Koordinaten", "en": "Tool Change Coordinates"},
-    "label_program_park_coords": {"de": "Park-Koordinaten", "en": "Park Coordinates"},
-    "label_program_park_x": {"de": "Park X", "en": "Park X"},
-    "label_program_park_z": {"de": "Park Z", "en": "Park Z"},
-    "label_program_park_sequential": {"de": "Parkbewegung", "en": "Park Move"},
-    "program_park_sequential": {"de": "achsenweise fahren", "en": "move axis by axis"},
-    "label_program_optional_stop_toolchange": {"de": "Optionalstop Werkzeugwechsel", "en": "Optional stop tool change"},
-    "program_optional_stop_toolchange": {"de": "M1 vor Werkzeugwechsel", "en": "M1 before tool change"},
-    "label_program_preview_warnings": {"de": "Sicherheitswarnungen in Vorschau", "en": "Safety warnings in preview"},
-    "program_preview_warnings": {"de": "im Preview markieren", "en": "show in preview"},
-    "label_dirty_status": {"de": "Keine offenen Aenderungen", "en": "No pending changes"},
 
-    "label_face_start_x": {"de": "Start-X (Roh-Ø)", "en": "Start X (Raw ø)"},
-    "label_face_start_z": {"de": "Start-Z", "en": "Start Z"},
-    "label_face_end_x": {"de": "End-X", "en": "End X"},
-    "label_face_end_z": {"de": "End-Z", "en": "End Z"},
-    "label_face_mode": {"de": "Strategie", "en": "Strategy"},
-    "label_face_finish_direction": {"de": "Schlichtrichtung", "en": "Finish Direction"},
-    "label_face_depth_max": {"de": "max. Zustellung", "en": "Max Depth"},
-    "label_face_finish_allow_x": {"de": "Schlichtaufmaß X", "en": "Finish Allowance X"},
-    "label_face_finish_allow_z": {"de": "Schlichtaufmaß Z", "en": "Finish Allowance Z"},
-    "label_face_edge_type": {"de": "Kantenform", "en": "Edge Type"},
-    "label_face_edge_size": {"de": "Kantengröße", "en": "Edge Size"},
-    "label_3": {"de": "Sicherheits-Z", "en": "Safety Z"},
-    "label_4": {"de": "Vorschub", "en": "Feed"},
-    "label_face_pause": {"de": "Vorschubunterbrechung", "en": "Feed Interrupt"},
-    "face_pause_enabled": {"de": "aktivieren", "en": "Enable"},
-    "label_face_pause_distance": {"de": "Unterbrechungsabstand", "en": "Pause Distance"},
-    "label_face_spindle": {"de": "Drehzahl", "en": "Spindle Speed"},
-    "label_face_tool": {"de": "Werkzeug", "en": "Tool"},
-    "label_face_coolant": {"de": "Kühlung", "en": "Coolant"},
-    "face_coolant": {"de": "Kühlmittel einschalten", "en": "Enable coolant"},
-
-    "label_contour_start_x": {"de": "Start X", "en": "Start X"},
-    "label_contour_start_z": {"de": "Start Z", "en": "Start Z"},
-    "label_contour_coord_mode": {"de": "Koordinaten", "en": "Coordinates"},
-    "label_contour_name": {"de": "Konturname", "en": "Contour Name"},
-    "contour_add_segment": {"de": "Segment +", "en": "Segment +"},
-    "contour_delete_segment": {"de": "Segment -", "en": "Segment -"},
-    "label_contour_edge_type": {"de": "Kante", "en": "Edge"},
-    "label_contour_edge_size": {"de": "Kantenmaß", "en": "Edge Size"},
-
-    "label_parting_contour": {"de": "Kontur", "en": "Contour"},
-    "label_parting_side": {"de": "Seite", "en": "Side"},
-    "label_parting_tool": {"de": "Werkzeug", "en": "Tool"},
-    "label_parting_spindle": {"de": "Drehzahl", "en": "Spindle Speed"},
-    "label_parting_coolant": {"de": "Kühlung", "en": "Coolant"},
-    "label_parting_feed": {"de": "Vorschub", "en": "Feed"},
-    "label_parting_depth": {"de": "Zustellung", "en": "Depth"},
-    "label_parting_mode": {"de": "Strategie", "en": "Strategy"},
-    "label_parting_pause": {"de": "Vorschubunterbrechung", "en": "Feed Interrupt"},
-    "parting_pause_enabled": {"de": "aktivieren", "en": "Enable"},
-    "label_parting_pause_distance": {"de": "Unterbrechungsabstand", "en": "Pause Distance"},
-    "label_parting_slice_strategy": {"de": "Bearbeitungsrichtung", "en": "Roughing Direction"},
-    "label_parting_slice_step": {"de": "Band-Abstand", "en": "Band Spacing"},
-    "label_parting_allow_undercut": {"de": "Hinterschnitt erlauben", "en": "Allow Undercut"},
-    "parting_allow_undercut": {"de": "erlauben", "en": "allow"},
-    "label_parting_finish_allow_x": {"de": "Schlichtaufmaß X", "en": "Finish Allow. X"},
-    "label_parting_finish_allow_z": {"de": "Schlichtaufmaß Z", "en": "Finish Allow. Z"},
-    "label_parting_undercut_mode": {"de": "Hinterschnitt-Modus", "en": "Undercut Mode"},
-    "label_parting_output_preference": {"de": "Ausgabe bevorzugen", "en": "Output Preference"},
-    "label_parting_undercut_tool": {"de": "Hinterschnitt-Werkzeug", "en": "Undercut Tool"},
-    "label_parting_undercut_spindle": {"de": "Hinterschnitt-Drehzahl", "en": "Undercut Spindle"},
-    "label_parting_undercut_feed": {"de": "Hinterschnitt-Vorschub", "en": "Undercut Feed"},
-    "label_parting_optional_stop_before_undercut": {"de": "Optionalstop Hinterschnitt", "en": "Optional stop undercut"},
-    "parting_optional_stop_before_undercut": {"de": "M1 vor separatem Hinterschnitt", "en": "M1 before separate undercut"},
-
-    "label_thread_orientation": {"de": "Gewindetyp", "en": "Thread Type"},
-    "label_thread_hand": {"de": "Gewinderichtung", "en": "Thread Direction"},
-    "label_thread_standard": {"de": "Standardgewinde", "en": "Thread Standard"},
-    "label_thread_tool": {"de": "Werkzeug", "en": "Tool"},
-    "label_thread_spindle": {"de": "Drehzahl", "en": "Spindle Speed"},
-    "label_thread_coolant": {"de": "Kühlung", "en": "Coolant"},
-    "label_thread_major_diameter": {"de": "Major-Durchmesser (mm)", "en": "Major Diameter (mm)"},
-    "label_thread_pitch": {"de": "Steigung (mm)", "en": "Pitch (mm)"},
-    "label_thread_length": {"de": "Gewindelänge Z1 (mm)", "en": "Thread length Z1 (mm)"},
-    "label_thread_start_z": {"de": "Gewindestart Z (mm)", "en": "Thread start Z (mm)"},
-    "label_thread_passes": {"de": "Schruppschnitte (Anzahl)", "en": "Rough passes (count)"},
-    "label_thread_safe_z": {"de": "Sicherheits-Z (mm)", "en": "Safe Z (mm)"},
-    "label_thread_depth": {"de": "Gewindetiefe K (mm)", "en": "Thread depth K (mm)"},
-    "label_thread_first_depth": {"de": "Erste Zustellung J (mm)", "en": "First cut J (mm)"},
-    "label_thread_peak_offset": {"de": "Spitzenabzug I (mm)", "en": "Crest offset I (mm)"},
-    "label_thread_retract_r": {"de": "Rückzug R (mm)", "en": "Retract R (mm)"},
-    "label_thread_infeed_q": {"de": "Zustellwinkel Q (°)", "en": "Infeed angle Q (°)"},
-    "label_thread_spring_passes": {"de": "Leerschnitte H (Anzahl)", "en": "Spring passes H (count)"},
-    "label_thread_e": {"de": "G76-E (Fein/Option)", "en": "G76-E (finish/option)"},
-    "label_thread_l": {"de": "G76-L (Option / Mehrstart)", "en": "G76-L (option / multi-start)"},
-    "label_thread_relief_mode": {"de": "Freistich", "en": "Relief"},
-    "label_thread_relief_surface": {"de": "Bohrung fuer Freistich", "en": "Bore for relief"},
-    "label_thread_optional_stop_before": {"de": "Optionalstop Gewinde", "en": "Optional stop thread"},
-    "thread_optional_stop_before": {"de": "M1 vor Gewinde", "en": "M1 before threading"},
-
-    "label_groove_tool": {"de": "Werkzeug", "en": "Tool"},
-    "label_groove_spindle": {"de": "Drehzahl", "en": "Spindle Speed"},
-    "label_groove_coolant": {"de": "Kühlung", "en": "Coolant"},
-    "label_20": {"de": "Durchmesser", "en": "Diameter"},
-    "label_21": {"de": "Breite", "en": "Width"},
-    "label_groove_cutting_width": {"de": "Schneidenbreite", "en": "Cutting Width"},
-    "label_22": {"de": "Tiefe", "en": "Depth"},
-    "label_23": {"de": "Z-Position", "en": "Z Position"},
-    "label_24": {"de": "Vorschub", "en": "Feed"},
-    "label_25": {"de": "Sicherheits-Z", "en": "Safety Z"},
-    "label_groove_reduced_feed_start_x": {"de": "Abstech-X", "en": "Parting X"},
-    "label_groove_reduced_feed": {"de": "Abstech-Vorschub", "en": "Parting Feed"},
-    "label_groove_reduced_rpm": {"de": "Abstech-Drehzahl", "en": "Parting Spindle"},
-    "label_groove_step_a": {"de": "Zustellung pro Pass", "en": "Depth per pass"},
-    "label_groove_overlap": {"de": "Ueberdeckung", "en": "Overlap"},
-    "label_groove_retract": {"de": "Rueckzug", "en": "Retract"},
-    "label_groove_finish": {"de": "Schlichtaufmass", "en": "Finish allowance"},
-    "label_groove_sweep_feed": {"de": "Spanbruch-Vorschub", "en": "Chip break feed"},
-    "label_groove_chip_amp": {"de": "Spanbruch-Amplitude", "en": "Chip break amplitude"},
-    "label_groove_chip_n": {"de": "Spanbruch-Zyklen", "en": "Chip break cycles"},
-    "label_groove_process_type": {"de": "Betriebsart", "en": "Mode"},
-    "label_groove_lage": {"de": "Lage", "en": "Position"},
-    "label_groove_ref": {"de": "Bezugspunkt Z0", "en": "Reference Z0"},
-    "groove_use_tool_width": {"de": "Werkzeugbreite separat angeben", "en": "Specify tool width separately"},
-
-    "label_drill_tool": {"de": "Werkzeug", "en": "Tool"},
-    "label_drill_spindle": {"de": "Drehzahl", "en": "Spindle Speed"},
-    "label_drill_coolant": {"de": "Kühlung", "en": "Coolant"},
-    "label_drill_mode": {"de": "Bohren Art", "en": "Drilling Mode"},
-    "label_26": {"de": "Bohrungsdurchmesser", "en": "Hole Diameter"},
-    "label_27": {"de": "Tiefe", "en": "Depth"},
-    "label_28": {"de": "Vorschub", "en": "Feed"},
-    "label_29": {"de": "Sicherheits-Z", "en": "Safety Z"},
-
-    "label_30": {"de": "Modus", "en": "Mode"},
-    "label_31": {"de": "Radialseite", "en": "Radial Side"},
-    "label_key_tool": {"de": "Werkzeug", "en": "Tool"},
-    "label_key_coolant": {"de": "Kühlung", "en": "Coolant"},
-    "label_32": {"de": "Nutanzahl", "en": "Slot Count"},
-    "label_33": {"de": "Startwinkel (°)", "en": "Start Angle (°)"},
-    "label_key_slot_angle_step": {"de": "Winkelversatz (°)", "en": "Angle Offset (°)"},
-    "label_34": {"de": "Startdurchmesser", "en": "Start Diameter"},
-    "label_35": {"de": "Start Z", "en": "Start Z"},
-    "label_36": {"de": "Nutlänge", "en": "Slot Length"},
-    "label_37": {"de": "Nuttiefe", "en": "Slot Depth"},
-    "label_key_slot_width": {"de": "Nutbreite", "en": "Slot Width"},
-    "label_key_cutting_width": {"de": "Schneidenbreite", "en": "Cutting Width"},
-    "label_38": {"de": "Kopffreiheit (aktuell ohne Wirkung)", "en": "Top Clearance (currently unused)"},
-    "label_39": {"de": "Zustellung pro Pass", "en": "Depth per Pass"},
-    "label_40": {"de": "Eintauchvorschub", "en": "Plunge Feed"},
-    "label_41": {"de": "C-Achse benutzen", "en": "Use C Axis"},
-    "label_42": {"de": "C-Achse Schalter", "en": "C Axis Switch"},
-    "label_43": {"de": "C-Achse Schalter P", "en": "C Axis Switch P"},
-
-    "btnAdd": {"de": "Schritt hinzufügen", "en": "Add Step"},
-    "btnDelete": {"de": "Schritt löschen", "en": "Delete Step"},
-    "btnMoveUp": {"de": "Nach oben", "en": "Move Up"},
-    "btnMoveDown": {"de": "Nach unten", "en": "Move Down"},
-    "btnNewProgram": {"de": "Neues Programm", "en": "New Program"},
-    "btnGenerate": {"de": "Programm erzeugen", "en": "Generate Program"},
-    "btnSaveChanges": {"de": "Aenderungen speichern", "en": "Save Changes"},
-}
-
-COMBO_OPTION_TRANSLATIONS = {
-    "program_shape": {
-        "de": ["Zylinder", "Rohr", "Rechteck", "N-Eck"],
-        "en": ["Cylinder", "Tube", "Rectangle", "Polygon"],
-    },
-    "program_retract_mode": {
-        "de": ["einfach", "erweitert", "alle"],
-        "en": ["Simple", "Extended", "All"],
-    },
-    "program_chuck_size": {
-        "de": ["Kein Futter", "80 mm", "100 mm", "125 mm", "160 mm", "200 mm", "250 mm"],
-        "en": ["No Chuck", "80 mm", "100 mm", "125 mm", "160 mm", "200 mm", "250 mm"],
-    },
-    "program_machine_profile": {
-        "de": ["Manuell", "Werkstatt 125 Standard", "Werkstatt 100 Soft", "Werkstatt 200 Innen"],
-        "en": ["Manual", "Shop 125 Standard", "Shop 100 Soft", "Shop 200 Boring"],
-    },
-    "program_chuck_part_type": {
-        "de": ["Welle (Vollmaterial)", "Rohr"],
-        "en": ["Shaft (solid)", "Tube"],
-    },
-    "program_chuck_grip_mode": {
-        "de": ["Außen gespannt", "Innen gespannt"],
-        "en": ["Outside grip", "Inside grip"],
-    },
-    "program_chuck_profile": {
-        "de": ["3-Backen Standard", "Softjaws", "Innenausdrehen"],
-        "en": ["3-jaw standard", "Soft jaws", "Boring setup"],
-    },
-    "program_spindle_mode": {
-        "de": ["Festdrehzahl (G97)", "CSS (G96)"],
-        "en": ["Fixed RPM (G97)", "CSS (G96)"],
-    },
-    "program_park_mode": {
-        "de": ["Werkzeugwechselpunkt", "Freie Parkposition"],
-        "en": ["Tool change point", "Free park position"],
-    },
-    "program_toolchange_coords": {
-        "de": ["Werkstueckkoordinaten", "Maschinenkoordinaten (G53)"],
-        "en": ["Work coordinates", "Machine coordinates (G53)"],
-    },
-    "program_park_coords": {
-        "de": ["Werkstueckkoordinaten", "Maschinenkoordinaten (G53)"],
-        "en": ["Work coordinates", "Machine coordinates (G53)"],
-    },
-    "face_mode": {
-        "de": ["Schruppen", "Schlichten", "Schruppen + Schlichten"],
-        "en": ["Rough", "Finish", "Rough + Finish"],
-    },
-    "face_finish_direction": {
-        "de": ["Außen → Innen", "Innen → Außen"],
-        "en": ["Outside → Inside", "Inside → Outside"],
-    },
-    "face_edge_type": {
-        "de": ["Keine", "Fase", "Radius"],
-        "en": ["None", "Chamfer", "Radius"],
-    },
-    "contour_coord_mode": {"de": ["Absolut", "Inkremental"], "en": ["Absolute", "Incremental"]},
-    "contour_edge_type": {
-        "de": ["Keine", "Fase", "Radius"],
-        "en": ["None", "Chamfer", "Radius"],
-    },
-    "parting_side": {"de": ["Außenseite", "Innenseite"], "en": ["Outside", "Inside"]},
-    "parting_coolant": {"de": ["Aus", "Ein"], "en": ["Off", "On"]},
-    "parting_mode": {"de": ["Schruppen", "Schlichten", "Schruppen + Schlichten"], "en": ["Rough", "Finish", "Rough + Finish"]},
-    "parting_slice_strategy": {"de": ["Parallel X", "Parallel Z"], "en": ["Parallel X", "Parallel Z"]},
-    "parting_undercut_mode": {
-        "de": ["Ignorieren", "Nur Schlichten", "Separat schruppen", "Voll in Kontur"],
-        "en": ["Ignore", "Finish only", "Rough separately", "Full contour"],
-    },
-    "parting_output_preference": {
-        "de": ["Automatisch", "Zyklus bevorzugen", "Ausgeschrieben bevorzugen"],
-        "en": ["Automatic", "Prefer cycle", "Prefer explicit"],
-    },
-    "thread_orientation": {"de": ["Aussengewinde", "Innengewinde"], "en": ["External", "Internal"]},
-    "thread_hand": {"de": ["Rechtsgewinde", "Linksgewinde"], "en": ["Right-hand thread", "Left-hand thread"]},
-    "thread_relief_mode": {"de": ["Kein Freistich", "Normal (DIN 76)", "Kurz (DIN 76)"],
-                           "en": ["No relief", "Normal (DIN 76)", "Short (DIN 76)"]},
-    "thread_relief_surface": {"de": ["Normmass D1", "Tatsaechliche Bohrung"], "en": ["Standard D1", "Actual bore"]},
-    "thread_coolant": {"de": ["Aus", "Ein"], "en": ["Off", "On"]},
-    "groove_process_type": {"de": ["Einstich", "Abstich"], "en": ["Groove", "Parting"]},
-    "groove_coolant": {"de": ["Aus", "Ein"], "en": ["Off", "On"]},
-    "drill_coolant": {"de": ["Aus", "Ein"], "en": ["Off", "On"]},
-    "drill_mode": {
-        "de": ["G81 Bohren", "G82 Bohren mit Verweilzeit", "G83 Tieflochbohren", "G73 Spanbruchbohren", "G84 Gewindebohren"],
-        "en": ["G81 Drilling", "G82 Drill with Dwell", "G83 Peck Drilling", "G73 Chip Break Drilling", "G84 Tapping"],
-    },
-    "key_mode": {"de": ["Axial (Z)", "Face (X)"], "en": ["Axial (Z)", "Face (X)"]},
-    "key_radial_side": {
-        "de": ["Außen (Welle)", "Innen (Bohrung)"],
-        "en": ["Outside (shaft)", "Inside (bore)"],
-    },
-    "key_coolant": {"de": ["Aus", "Ein"], "en": ["Off", "On"]},
-    "program_language": {"de": ["Deutsch", "English"], "en": ["German", "English"]},
-}
-
-BUTTON_TRANSLATIONS = {
-    "btnAdd": {"de": "Schritt hinzufügen", "en": "Add Step"},
-    "btnDelete": {"de": "Schritt löschen", "en": "Delete Step"},
-    "btnMoveUp": {"de": "Nach oben", "en": "Move Up"},
-    "btnMoveDown": {"de": "Nach unten", "en": "Move Down"},
-    "btnNewProgram": {"de": "Neues Programm", "en": "New Program"},
-    "btnGenerate": {"de": "Programm erzeugen", "en": "Generate Program"},
-    "btn_thread_preset": {"de": "Preset übernehmen", "en": "Apply preset"},
-    "btn_save_step": {"de": "Step speichern", "en": "Save Step"},
-    "btn_load_step": {"de": "Step laden", "en": "Load Step"},
-}
-
-
-# Futter-Vorgaben (Backentiefe, -band, Sicherheitsrand) liegen seit F7
-# (Praxis-Audit 2026-10-02) in `lathe_easystep/jaw_limit.py`, weil auch der
+# Futter-Vorgaben (Backentiefe, -band, Sicherheitsrand) liegen
+# in `lathe_easystep/jaw_limit.py`, weil auch der
 # Generator den Backenrand vor ZB braucht.
 CHUCK_PRESETS: Dict[int, Dict[str, float]] = _JAW_CHUCK_PRESETS
 CHUCK_PROFILE_MODIFIERS: Dict[int, Dict[str, float]] = _JAW_CHUCK_PROFILE_MODIFIERS
@@ -539,8 +220,6 @@ MACHINE_CHUCK_PROFILE_PRESETS: Dict[int, Dict[str, int]] = {
 }
 
 
-
-
 def normalize_arc_side(value: object | None) -> str:
     s = str(value or "auto").strip().lower()
     if s in {"inner", "innen", "in"}:
@@ -549,247 +228,12 @@ def normalize_arc_side(value: object | None) -> str:
         return "outer"
     return "auto"
 
-# Tooltips für Gewinde-Widgets (de / en)
-THREAD_TOOLTIP_TRANSLATIONS = {
-    "thread_start_z": {
-        "de": "Z-Startpunkt des Gewindes. Rechtsgewinde laufen standardmaessig nach minus Z, Linksgewinde nach plus Z.",
-        "en": "Z start position of the thread. Right-hand threads usually run toward negative Z, left-hand threads toward positive Z.",
-    },
-    "thread_length": {
-        "de": "Z-Ende relativ/absolut – je nach Modell",
-        "en": "Z end relative/absolute – depends on model",
-    },
-    "thread_safe_z": {"de": "Startpunkt vor dem G76/G32", "en": "Start point before G76/G32"},
-    "thread_passes": {"de": "Schruppschnitte (Anzahl)", "en": "Rough passes (count)"},
-    "thread_depth": {"de": "Bei Bedarf nachregeln (Material gibt nach)", "en": "Adjust if needed (material gives way)"},
-    "thread_first_depth": {"de": "Erste Zustellung; Rest verteilt sich", "en": "First cut; remainder distributed"},
-    "thread_peak_offset": {"de": "Für Spitzen/Flankenform; oft negativ", "en": "For crest/face offset; often negative"},
-    "thread_retract_r": {"de": "Rückzug am Ende eines Schnitts", "en": "Retract at end of cut"},
-    "thread_infeed_q": {"de": "Zustellwinkel Q (°)", "en": "Infeed angle Q (°)"},
-    "thread_spring_passes": {"de": "Leerschnitte (Anzahl)", "en": "Spring passes (count)"},
-    "thread_e": {"de": "G76-E (Fein/Option)", "en": "G76-E (finish/option)"},
-    "thread_l": {"de": "G76-L (Option / Mehrstart)", "en": "G76-L (option / multi-start)"},
-}
-
-GENERAL_TOOLTIP_TRANSLATIONS = {
-    "program_language": {
-        "de": "Waehlt die Sprache fuer Beschriftungen und Tooltips im Panel.",
-        "en": "Select the panel language for labels and tooltips.",
-    },
-    "program_npv": {
-        "de": "Nullpunktverschiebung beziehungsweise Werkstueckkoordinatensystem fuer das Programm, zum Beispiel G54 bis G59.3.",
-        "en": "Work offset / work coordinate system used by the program, for example G54 to G59.3.",
-    },
-    "program_unit": {
-        "de": "Bestimmt, ob die Programmdaten in Millimeter oder Inch gepflegt und ausgegeben werden.",
-        "en": "Choose whether program data is entered and emitted in millimeters or inches.",
-    },
-    "program_shape": {
-        "de": "Rohteilgrundform. Davon haengen sichtbare Eingabefelder und Teile der Vorschau ab.",
-        "en": "Base stock shape. This affects visible input fields and parts of the preview.",
-    },
-    "program_xa": {
-        "de": "Aussendurchmesser des Rohteils am Start. Bei G7 als Durchmesserwert eingeben.",
-        "en": "Outer stock diameter at the start. Enter as a diameter value in G7 mode.",
-    },
-    "program_xi": {
-        "de": "Innendurchmesser des Rohteils, falls mit Rohr oder Innenbearbeitung gearbeitet wird.",
-        "en": "Inner stock diameter when using tube stock or internal machining.",
-    },
-    "program_za": {
-        "de": "Vorderes Anfangsmass in Z. Von hier aus beginnt die axiale Rohteilgeometrie.",
-        "en": "Front start dimension in Z. This defines the axial stock start position.",
-    },
-    "program_zi": {
-        "de": "Hinteres Endmass in Z. Zusammen mit ZA ergibt sich die axiale Rohteillaenge.",
-        "en": "Rear end dimension in Z. Together with ZA this defines the stock length.",
-    },
-    "program_zb": {
-        "de": "Beginn der Spannbacken in Z (von Z0 aus gesehen). Aussenwerkzeuge duerfen nicht hinter ZB fahren; der Sicherheitsrand des gewaehlten Futters liegt davor. Innenbearbeitung ist nicht betroffen. 0 = nicht gesetzt.",
-        "en": "Start of the chuck jaws in Z (seen from Z0). External tools must not travel behind ZB; the safety margin of the selected chuck lies in front of it. Internal machining is not affected. 0 = not set.",
-    },
-    "program_w": {
-        "de": "Breite W fuer nicht-zylindrische Rohteilformen wie Rechteck oder N-Eck.",
-        "en": "Width W for non-cylindrical stock shapes such as rectangle or polygon.",
-    },
-    "program_l": {
-        "de": "Laenge L fuer Rohteilformen, die zusaetzliche Laengenangaben benoetigen.",
-        "en": "Length L for stock shapes that require an additional length value.",
-    },
-    "program_n": {
-        "de": "Kantenanzahl N fuer polygonale Rohteilformen.",
-        "en": "Number of edges N for polygonal stock shapes.",
-    },
-    "program_sw": {
-        "de": "Schluesselweite SW fuer passende Mehrkant- oder Polygonrohteilformen.",
-        "en": "Across-flats size SW for matching polygonal stock shapes.",
-    },
-    "program_retract_mode": {
-        "de": "Legt fest, welche Rueckzugsebenen verfuegbar und fuer Generator sowie Vorschau relevant sind: einfach, erweitert oder alle.",
-        "en": "Choose which retract planes are available and relevant for generator and preview: simple, extended, or all.",
-    },
-    "program_xra": {
-        "de": "Aeussere Rueckzugsebene in X fuer sichere Verfahrwege ausserhalb des Werkstuecks.",
-        "en": "Outer X retract plane for safe moves outside the part.",
-    },
-    "program_xri": {
-        "de": "Innere Rueckzugsebene in X fuer Innenbearbeitung und Bohrungen.",
-        "en": "Inner X retract plane for internal machining and bores.",
-    },
-    "program_zra": {
-        "de": "Aeussere Rueckzugsebene in Z fuer sichere An- und Abfahrbewegungen.",
-        "en": "Outer Z retract plane for safe approach and retract moves.",
-    },
-    "program_zri": {
-        "de": "Innere Rueckzugsebene in Z fuer Rueckzuege bei Innenbearbeitung.",
-        "en": "Inner Z retract plane for retracts during internal machining.",
-    },
-    "program_chuck_x_min": {
-        "de": "Kleinster zulaessiger X-Durchmesser ausserhalb des Futter-Sperrbereichs.",
-        "en": "Minimum allowed X diameter outside the chuck no-go area.",
-    },
-    "program_chuck_x_max": {
-        "de": "Groesster zulaessiger X-Durchmesser ausserhalb des Futter-Sperrbereichs.",
-        "en": "Maximum allowed X diameter outside the chuck no-go area.",
-    },
-    "program_chuck_z_limit": {
-        "de": "Z-Grenze des Futter-Sperrbereichs (Vorgabe: ZB plus Sicherheitsrand der Backen). Sicherheitsfahrten dahinter werden abgelehnt.",
-        "en": "Z limit of the chuck no-go area (default: ZB plus the jaw safety margin). Safety moves behind it are rejected.",
-    },
-    "program_spindle_mode": {
-        "de": "Waehlt Festdrehzahl G97 oder konstante Schnittgeschwindigkeit G96.",
-        "en": "Select fixed RPM G97 or constant surface speed G96.",
-    },
-    "program_spindle_max_rpm": {
-        "de": "Maximaldrehzahl fuer CSS/G96. Verhindert Ueberdrehzahl an kleinen Durchmessern.",
-        "en": "Maximum RPM for CSS/G96 to avoid overspeed on small diameters.",
-    },
-    "program_park_mode": {
-        "de": "Bestimmt, ob am Ende zum Werkzeugwechselpunkt oder zu freier Parkposition gefahren wird.",
-        "en": "Choose whether the program ends at the tool change point or a custom park position.",
-    },
-    "program_toolchange_coords": {
-        "de": "Legt fest, ob XT/ZT als Werkstueckkoordinaten oder als Maschinenkoordinaten mit G53 ausgegeben werden.",
-        "en": "Choose whether XT/ZT are emitted as work coordinates or machine coordinates using G53.",
-    },
-    "program_park_coords": {
-        "de": "Legt fest, ob Park X/Z als Werkstueckkoordinaten oder als Maschinenkoordinaten mit G53 ausgegeben werden.",
-        "en": "Choose whether park X/Z are emitted as work coordinates or machine coordinates using G53.",
-    },
-    "program_park_x": {
-        "de": "X-Position fuer freie Parkfahrt am Programmende.",
-        "en": "X position for a custom park move at program end.",
-    },
-    "program_park_z": {
-        "de": "Z-Position fuer freie Parkfahrt am Programmende.",
-        "en": "Z position for a custom park move at program end.",
-    },
-    "program_park_sequential": {
-        "de": "Faehre X und Z nacheinander statt diagonal, wenn die Endparkfahrt enger gefuehrt werden soll.",
-        "en": "Move X and Z sequentially instead of diagonally for a tighter final park move.",
-    },
-    "program_optional_stop_toolchange": {
-        "de": "Fuegt vor jedem Werkzeugwechsel ein optionales M1 ein.",
-        "en": "Insert an optional M1 stop before every tool change.",
-    },
-    "program_preview_warnings": {
-        "de": "Zeigt Sicherheits- und Plausibilitaetswarnungen direkt im Preview an.",
-        "en": "Show safety and plausibility warnings directly in the preview.",
-    },
-    "groove_process_type": {
-        "de": "Einstich blendet nur Nut-Parameter ein, Abstich zeigt zusaetzliche Abstech-Parameter.",
-        "en": "Groove shows only groove parameters, Parting reveals extra parting parameters.",
-    },
-}
-
-PARTING_TOOLTIP_TRANSLATIONS = {
-    "parting_slice_strategy": {
-        "de": "Wählt die axis-parallele Bearbeitungsrichtung für Schruppschnitte (Parallel X oder Parallel Z).",
-        "en": "Choose the roughing direction (axis-aligned: Parallel X or Parallel Z).",
-    },
-    "parting_slice_step": {
-        "de": "Abstand zwischen X-Bändern (mm)",
-        "en": "Step between X-bands (mm)",
-    },
-    "parting_allow_undercut": {
-        "de": "Erlaubt Hinterschnitte (Schnitt über Kontur hinaus)",
-        "en": "Allow undercuts (cut beyond contour)",
-    },
-    "parting_finish_allow_x": {
-        "de": "Radialer Schlichtzuschlag beim Schruppen",
-        "en": "Radial finish allowance during roughing",
-    },
-    "parting_finish_allow_z": {
-        "de": "Axialer Schlichtzuschlag beim Schruppen",
-        "en": "Axial finish allowance during roughing",
-    },
-    "parting_undercut_mode": {
-        "de": "Legt fest, ob Freistiche ignoriert, nur geschlichtet, separat oder voll in die Kontur integriert werden.",
-        "en": "Choose whether reliefs are ignored, finished only, roughed separately, or fully included in the contour.",
-    },
-    "parting_output_preference": {
-        "de": "Bevorzugt Zyklusausgabe oder ausgeschriebene Bahn, falls beides moeglich ist.",
-        "en": "Prefer canned cycle output or explicit toolpath output when both are possible.",
-    },
-    "parting_undercut_tool": {
-        "de": "Separates Werkzeug fuer Freistich/Hinterschnitt bei Modus 'Separat schruppen'.",
-        "en": "Separate tool for relief/undercut when 'Rough separately' is selected.",
-    },
-    "parting_undercut_spindle": {
-        "de": "Spezielle Drehzahl fuer den separaten Freistich/Hinterschnitt.",
-        "en": "Dedicated spindle speed for the separate relief/undercut pass.",
-    },
-    "parting_undercut_feed": {
-        "de": "Spezialvorschub fuer den separaten Freistich/Hinterschnitt.",
-        "en": "Dedicated feed for the separate relief/undercut pass.",
-    },
-    "parting_optional_stop_before_undercut": {
-        "de": "Fuegt vor dem separaten Hinterschnitt ein optionales M1 ein.",
-        "en": "Insert an optional M1 stop before the separate relief/undercut pass.",
-    },
-}
-
-GROOVE_TOOLTIP_TRANSLATIONS = {
-    "groove_depth": {
-        "de": "Tiefe radial; X ist Durchmesser (G7). X-Aenderung = 2 * Tiefe.",
-        "en": "Radial depth; X is diameter (G7). X change = 2 * depth.",
-    },
-    "groove_step_a": {
-        "de": "Zustellung pro Pass radial; X ist Durchmesser (G7).",
-        "en": "Depth per pass is radial; X is diameter (G7).",
-    },
-    "groove_retract": {
-        "de": "Rueckzug radial; X ist Durchmesser (G7).",
-        "en": "Retract is radial; X is diameter (G7).",
-    },
-    "groove_finish": {
-        "de": "Schlichtaufmass radial; X ist Durchmesser (G7).",
-        "en": "Finish allowance is radial; X is diameter (G7).",
-    },
-    "groove_reduced_feed_start_x": {
-        "de": "Ab diesem X-Durchmesser auf reduzierten Vorschub fuer den Abstich wechseln.",
-        "en": "Switch to reduced parting feed from this X diameter onward.",
-    },
-    "groove_reduced_feed": {
-        "de": "Reduzierter Vorschub fuer den letzten Abstichbereich.",
-        "en": "Reduced feed for the final parting zone.",
-    },
-    "groove_reduced_rpm": {
-        "de": "Reduzierte Drehzahl fuer den letzten Abstichbereich.",
-        "en": "Reduced spindle speed for the final parting zone.",
-    },
-}
 # ----------------------------------------------------------------------
 # Preview widget (ausgegliedert nach lathe_easystep/preview_widget.py)
 # ----------------------------------------------------------------------
 from lathe_easystep.preview_widget import LathePreviewWidget  # noqa: E402
 
 
-from lathe_easystep.widget_resolver import (  # noqa: E402
-    WidgetResolveError,
-    WidgetResolver,
-    _qname,
-)
 
 from lathe_easystep.ui_widget_lookup import (  # noqa: E402
     cache_named_widget,
@@ -1016,17 +460,11 @@ class HandlerClass:
     def _normalized_file_path(self, file_path: str | None) -> str | None:
         return normalized_file_path(file_path)
 
-    def _step_file_path(self, op: Operation) -> str | None:
-        return step_file_path(op)
-
     def _set_step_file_path(self, op: Operation, file_path: str) -> None:
         set_step_file_path(op, file_path)
 
     def _step_filename_stem(self, op: Operation, index_hint: int | None = None) -> str:
         return step_filename_stem(op, index_hint=index_hint)
-
-    def _write_step_file(self, op: Operation, file_path: str) -> str:
-        return write_step_file(self, op, file_path)
 
     def _program_file_meta(self) -> Dict[str, object]:
         return program_file_meta(
@@ -1226,38 +664,6 @@ class HandlerClass:
                 self._update_tool_previews()
         except Exception as e:
             self._log(f"[LatheEasyStep] error updating UI after finding '{name}': {e}", level="error")
-    
-    def _force_visibility_updates(self):
-        """Erzwingt Sichtbarkeits-Updates für embedded Panel (QtVCP-spezifisch)."""
-        try:
-            # Force update all visibility-dependent widgets
-            self._update_program_visibility()
-            self._update_retract_visibility()
-            self._update_subspindle_visibility()
-            self._update_face_visibility()
-            self._update_spindle_mode_visibility()
-            self._update_contour_edge_controls()
-            
-            # Force repaint of main widgets
-            for widget in [self.tab_params, self.list_ops, self.preview]:
-                if widget is not None:
-                    try:
-                        widget.update()
-                        widget.repaint()
-                    except Exception:
-                        pass
-            
-            # Ensure contour table is visible if it exists
-            if self.contour_segments is not None:
-                try:
-                    self.contour_segments.setVisible(True)
-                    self.contour_segments.update()
-                except Exception:
-                    pass
-                    
-            self._log("[LatheEasyStep] forced visibility updates for embedded mode", level="info")
-        except Exception as e:
-            self._log(f"[LatheEasyStep] error in force visibility updates: {e}", level="error")
     
     def _setup_slice_view(self):
         setup_slice_view(self)
@@ -1626,9 +1032,10 @@ class HandlerClass:
         self.contour_segments = chosen
         if self.contour_segments:
             try:
-                # genug Platz für ~4-5 Zeilen, darüber Scrollbalken
+                # genug Platz fuer ~4-5 Zeilen (kleine eingebettete Flaeche, darueber Scrollbalken); keine Obergrenze -
+                # bei mehr Platz waechst die Tabelle (statt dass die Formularzeilen darueber auseinandergezogen werden)
                 self.contour_segments.setMinimumHeight(180)
-                self.contour_segments.setMaximumHeight(240)
+                self.contour_segments.setMaximumHeight(16777215)
                 self.contour_segments.setMinimumWidth(260)
                 self.contour_segments.show()
                 self.contour_segments.raise_()
@@ -1882,7 +1289,6 @@ class HandlerClass:
             connect_core_signals(self)
 
 
-
     def _current_language_code(self) -> str:
         combo = self._get_widget_by_name(LANGUAGE_WIDGET_NAME)
         if combo is None or not hasattr(combo, "currentIndex"):
@@ -1947,7 +1353,7 @@ class HandlerClass:
                     pass
             try:
                 tooltip_key = widget.property("tooltip_key")
-                # Perf (LES-027, 2026-09-10): `apply_registered_tooltips()`
+                # Perf: `apply_registered_tooltips()`
                 # (laeuft in `_apply_language_texts()` immer VOR dieser
                 # Funktion) markiert jedes von ihr behandelte Widget explizit
                 # mit `tooltip_fallback_auto=False`. Ohne diese Pruefung
@@ -2044,17 +1450,27 @@ class HandlerClass:
             pass
         try:
             from lathe_easystep.ui_lifecycle import fit_workspace_minimums
-            fit_workspace_minimums(self)        # 20F-1: Mindestbreiten an die Buttontexte der gewaehlten Sprache anpassen
+            fit_workspace_minimums(self)        # Mindestbreiten an die Buttontexte der gewaehlten Sprache anpassen
         except Exception:
             pass
         try:
-            # 19I-6: die berechnete Zeile des Reiters "Freistich" ist kein registrierter Text - in der neuen Sprache
+            # Die berechnete Zeile des Reiters "Freistich" ist kein registrierter Text - in der neuen Sprache
             # aus den aktuellen Eingaben neu berechnen
             update_relief_op_visibility(self)
         except Exception:
             pass
         try:
-            # ID-only-Vollaudit 2026-09-21: Vorschau-Canvas-Beschriftung
+            apply_unsupported_controls(self)                # Nicht ausgewertete Eingaben sperren
+            retranslate_tool_combo_placeholders(self)       # Platzhalter "Werkzeug waehlen" der Auswahllisten
+            retranslate_step_list(self)                     # Step-Liste und erzeugte Step-Kommentare
+        except Exception:
+            pass
+        try:
+            self._update_drill_visibility()     # Beschriftung des Vorschubfelds (G84: Gewindesteigung) in der neuen Sprache
+        except Exception:
+            pass
+        try:
+            # Die Vorschau-Canvas-Beschriftung
             # (Legende/Warnungsbox/Schnittlabels) braucht die aktuelle
             # Sprache - ueber den bestehenden Refresh-Pfad statt eigener
             # Logik (setzt handler.preview*.language via PreviewView).
@@ -2112,6 +1528,7 @@ class HandlerClass:
                     self.tab_params.setTabText(idx, title)
                 except Exception:
                     pass
+        hide_unsupported_tabs(self)         # Keilnut-Reiter ausblenden (Indizes bleiben)
 
     def _apply_button_translations(self, lang: str):
         for name, key in UI_TEXT_KEYS.items():
@@ -2328,9 +1745,6 @@ class HandlerClass:
     def _collect_program_header(self) -> Dict[str, object]:
         return collect_program_header(self)
 
-    def _tool_change_position_lines(self, header: Dict[str, object]) -> List[str]:
-        return tool_change_position_lines(header)
-
     def _collect_contour_segments(self) -> List[Dict[str, object]]:
         return collect_contour_segments(self)
 
@@ -2348,7 +1762,7 @@ class HandlerClass:
             else:
                 idx = w_edge.findData(str(edge_text), QtCore.Qt.UserRole)
                 if idx >= 0:
-                    # SICHERHEITSFUND 2026-09-21 (LES-052 Abschnitt 3):
+                    # 
                     # dieser Combo ist bereits mit _handle_contour_table_
                     # change() verbunden - setCurrentIndex() wuerde das
                     # Signal sonst REENTRANT ausloesen, WAEHREND diese rein
@@ -2528,7 +1942,7 @@ class HandlerClass:
         # ..."): eine per "Step speichern" gesicherte Datei enthaelt genau so
         # einen Kommentar mit der zum Speicherzeitpunkt gueltigen, jetzt
         # potenziell falschen Nummer. Ein bewusst individueller Kommentar ohne
-        # nummerierte Vorsilbe bleibt dagegen erhalten (LES-023).
+        # nummerierte Vorsilbe bleibt dagegen erhalten.
         if _looks_like_generated_step_comment(op.params.get("comment")):
             update_auto_comment(op, self._describe_operation(op, len(self.model.operations)))
         try:
@@ -2803,7 +2217,6 @@ class HandlerClass:
         return
 
 
-
     def _setup_groove_tab_ui(self):
         setup_groove_tab_ui(self)
 
@@ -2816,7 +2229,6 @@ class HandlerClass:
 
 def get_handlers(halcomp, widgets, paths):
     return [HandlerClass(halcomp, widgets, paths)]
-
 
 
 # === Safety patch: ensure optional callbacks exist ===

@@ -1,4 +1,4 @@
-"""Werkzeugwarnungen mit ausdruecklicher Bestaetigung durch den Bediener (Qt-frei), 19J.
+"""Werkzeugwarnungen mit ausdruecklicher Bestaetigung durch den Bediener (Qt-frei).
 
 Grundregel: der Bediener waehlt das Werkzeug. Werkzeugbezogene Befunde - die Werkzeugdaten der
 LinuxCNC-Tabelle reichen fuer eine Pruefung nicht aus (I/J/Q fehlen oder widersprechen sich) ODER die
@@ -51,7 +51,7 @@ REASON_IJ_DEGENERATE = "ij_degenerate"      # I = J oder >= 180 Grad: kein Platt
 REASON_IJ_CONTRADICTS_Q = "ij_contradicts_q"  # I/J passen nicht zur Schneidenlage Q
 REASON_NO_TOOL = "tool_not_in_table"
 REASON_IJ_VALID = "ij_valid"
-REASON_CONFLICT = "conflict"                 # 19J: erkannter Widerspruch Werkzeug/Bearbeitung (Meldung in `params`)
+REASON_CONFLICT = "conflict"                 # Erkannter Widerspruch Werkzeug/Bearbeitung (Meldung in `params`)
 
 
 def _num(value: object) -> Optional[float]:
@@ -103,7 +103,7 @@ class GeometryFinding:
     contradictory: bool = False   # I/J vorhanden, aber widerspruechlich (nicht nur fehlend)
     params: Tuple[Tuple[str, str], ...] = ()   # Werte der Meldung `key` (Anzeige, Kommentar, Fingerabdruck)
     # Korrekturwert (Schrittparameter, Wert), den die Pruefung selbst berechnet hat - im Dialog editierbar angeboten,
-    # nie automatisch uebernommen (19J-2). Leer: keine fachlich begruendete Korrektur.
+    # nie automatisch uebernommen. Leer: keine fachlich begruendete Korrektur.
     correction: Optional[Tuple[str, float]] = None
 
     @property

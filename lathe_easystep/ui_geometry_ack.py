@@ -1,4 +1,4 @@
-"""Gemeinsamer Bestaetigungsdialog fuer Werkzeugwarnungen (19J, siehe `tool_geometry_gate`).
+"""Gemeinsamer Bestaetigungsdialog fuer Werkzeugwarnungen (siehe `tool_geometry_gate`).
 
 Ein Dialog je Erzeugung fasst alle Befunde zusammen: unvollstaendige Werkzeugdaten (nicht durchfuehrbare
 Pruefung) und erkannte Widersprueche zwischen Werkzeug und Bearbeitung (mit der konkreten Meldung).
@@ -19,7 +19,7 @@ from .ui_helpers import translate as _tr
 
 class GcodeGenerationCancelled(Exception):
     """Der Anwender hat die Erzeugung bei unbekannter Werkzeuggeometrie (oder - `machine=True` - bei unvollstaendiger
-    Maschinenpruefung, 20E) abgebrochen: es wurde nichts geschrieben und keine vorhandene Datei veraendert."""
+    Maschinenpruefung) abgebrochen: es wurde nichts geschrieben und keine vorhandene Datei veraendert."""
 
     def __init__(self, *args, machine: bool = False):
         super().__init__(*args)
@@ -121,7 +121,7 @@ def build_dialog(handler, review: GeometryReview, parent=None):
 
 @dataclass
 class Confirmation:
-    """Ergebnis des Dialogs mit Korrekturwerten (19J-2): erzeugt wird genau mit `changes` ({Listenindex: {Parameter:
+    """Ergebnis des Dialogs mit Korrekturwerten: erzeugt wird genau mit `changes` ({Listenindex: {Parameter:
     Wert}}) und dem Token der Pruefung dieser Werte. Wahrheitswert = bestaetigt."""
     confirmed: bool
     token: Optional[str] = None
@@ -134,7 +134,7 @@ class Confirmation:
 _WIDTH_PARAMS = ("wtool", "W_tool", "tool_width", "cutting_width", "groove_cutting_width")
 
 
-# Sichere Rundungsrichtung eines Vorschlags auf die Stellen des Formularfelds (19J-3): laenger anlaufen, breitere
+# Sichere Rundungsrichtung eines Vorschlags auf die Stellen des Formularfelds: laenger anlaufen, breitere
 # Platte annehmen; kuerzeres Gewinde, kleinere Bohrung. Der gerundete Wert wird danach wie jeder andere geprueft.
 _ROUND_UP = ("approach_length",) + _WIDTH_PARAMS
 
@@ -289,7 +289,7 @@ def correction_dialog_class():
             values = ", ".join(f"{_param_label(handler, p)} {v:.{_field_decimals(handler, i, p)}f} mm"
                                for i, vals in self.checked_changes.items() for p, v in vals.items())
             self.status.setText(_tr(handler, status, values=values or "-"))
-            # 19J-4: die Schaltflaeche nennt die Werte, mit denen sie erzeugt - das Feld kann nach einer Pruefung schon
+            # Die Schaltflaeche nennt die Werte, mit denen sie erzeugt - das Feld kann nach einer Pruefung schon
             # einen neuen Vorschlag zeigen, der erst nach "Wert pruefen" gilt
             self.generate_button.setText(_tr(handler, label, values=values or "-"))
             self.generate_button.setEnabled(not self.edited and self.checked_error is None
@@ -319,7 +319,7 @@ def correction_dialog_class():
 
 def confirm_unverified_geometry(handler, review: GeometryReview):
     """True bzw. eine `Confirmation` nur, wenn der Anwender aktiv erzeugen laesst; Schliessen, Escape oder jede
-    andere Antwort bedeutet Abbruch. Mit Korrekturwerten (19J-2) der Dialog mit Eingabefeldern, sonst wie bisher."""
+    andere Antwort bedeutet Abbruch. Mit Korrekturwerten der Dialog mit Eingabefeldern, sonst wie bisher."""
     parent = getattr(handler, "root_widget", None) or handler._find_root_widget()
     if corrections(review):
         dialog = correction_dialog_class()(handler, review, parent)

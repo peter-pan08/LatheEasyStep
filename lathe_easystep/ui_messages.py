@@ -71,7 +71,7 @@ def parse_error_location(exc: Exception) -> dict:
 
 
 def _resolve_tokens(params, lang):
-    """20E: Parameterwerte der Form `@katalogschluessel` (Maschinenbefunde) in der Anzeigesprache aufloesen."""
+    """Parameterwerte der Form `@katalogschluessel` (Maschinenbefunde) in der Anzeigesprache aufloesen."""
     return {key: (TRANSLATIONS.tr(value[1:], lang).replace("{step}", str(params.get("step", "")))
                   if isinstance(value, str) and value.startswith("@") else value)
             for key, value in params.items()}
@@ -114,7 +114,7 @@ def format_user_error(handler, exc: Exception, *, fallback_title: str = "") -> s
         return f"{fallback_title}:\n{detail}"
     if op_number:
         return TRANSLATIONS.tr("message.step_error", lang).format(step=op_number, tab=tab, detail=detail)
-    # ID-only-Vollaudit 2026-09-21: auch der letzte Fallback (kein bekanntes
+    # Auch der letzte Fallback (kein bekanntes
     # Muster, kein fallback_title, kein op_number) darf nie rohen,
     # unuebersetzten Text zurueckgeben - der sichtbare Rahmen kommt aus
     # .lng, die technische Detailmeldung bleibt eingebettet.

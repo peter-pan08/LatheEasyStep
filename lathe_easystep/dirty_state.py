@@ -1,4 +1,4 @@
-"""Zentraler Dirty-/Unsaved-Changes-Zustand (LES-052, erste Etappe).
+"""Zentraler Dirty-/Unsaved-Changes-Zustand.
 
 Ersetzt die bisherigen ad-hoc Handler-Attribute (`_dirty_operation_indices`,
 `_program_dirty`, `_dirty_program_header`, `_dirty_program_structure`,
@@ -11,8 +11,8 @@ Wichtig: `operation_indices` sind reine Listenpositionen in
 Einfuegung oder Entfernung einer Operation muss die betroffene Nachzieh-
 Methode aufrufen (`reindex_after_removal()`/`reindex_after_insert()`/
 `swap_indices()`), sonst "wandert" eine dirty-Markierung stillschweigend auf
-den falschen Nachbar-Step - genau dieser Fehler ist am 2026-09-13 real
-aufgetreten (siehe `ui_dirty.py`-Historie vor dieser Kapselung)."""
+den falschen Nachbar-Step - genau dieser Fehler ist real
+aufgetreten, deshalb sind alle Index-Verschiebungen hier gekapselt."""
 
 from __future__ import annotations
 

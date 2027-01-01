@@ -6,25 +6,16 @@ import re
 
 from qtpy import QtCore, QtGui
 
-from .tool_pictogram import GEOMETRY_INCONSISTENT, GEOMETRY_WEDGE, build_tool_pictogram, build_pictogram_shapes, classify_family
+from .tool_pictogram import GEOMETRY_INCONSISTENT, build_tool_pictogram, build_pictogram_shapes, classify_family
 from .tool_visuals import ToolVisualProvider, ToolVisualRequest
 from .translations import TRANSLATIONS
-
-
-def tool_combo_label(_handler, tool, max_comment: int = 32) -> str:
-    comment = (tool.comment or "").strip() or "kein Kommentar"
-    if len(comment) > max_comment:
-        comment = comment[: max_comment - 1].rstrip() + "…"
-    diameter = f"{tool.d:.2f}".rstrip("0").rstrip(".")
-    diameter = diameter if diameter else "0"
-    return f"T{tool.t:02d} – {comment} ({diameter} mm)"
 
 
 def radius_warning_details(handler):
     """Gibt strukturierte Warnungen zurueck (Schluessel + Parameter, keine
     fertigen Saetze) - dieselbe Darstellung wie checks.py::CheckWarning,
     uebersetzt erst an der Darstellungsgrenze via checks.py::format_warning()
-    (ID-only-Vollaudit 2026-09-21)."""
+    (ID-only-Meldungen)."""
     details = []
     for idx, op in enumerate(handler.model.operations):
         if op.op_type != handler.OpType.ABSPANEN:
@@ -97,7 +88,7 @@ def infer_insert_profile(handler, tool):
             handed = "internal"
         elif "AUSSEN" in text or "AUßEN" in text:
             handed = "external"
-        # LES-032: dieselbe, jetzt gemeinsame Quelle wie die Pruefung in
+        # Dieselbe, jetzt gemeinsame Quelle wie die Pruefung in
         # checks.py (Tool.insert_width_mm, tools.py) statt einer zweiten,
         # unabhaengigen Regex-Kopie hier.
         groove_width_mm = tool.insert_width_mm or 0.0
@@ -196,9 +187,8 @@ def tool_holder_angle(handler, orientation, family, handed):
 
 def compute_tool_preview_layout(handler, tool):
     """Reine Geometrieberechnung fuer render_tool_preview() - keine
-    QPainter-Aufrufe, keine Seiteneffekte. LES-044: erster konkreter
-    Umbau "Darstellungselement austauschbar, Geometrie von Zeichen-
-    aufruf getrennt". Gibt alle fuer die Darstellung noetigen Werte als
+    QPainter-Aufrufe, keine Seiteneffekte. Die Geometrie ist vom Zeichen-
+    aufruf getrennt, das Darstellungselement austauschbar. Gibt alle fuer die Darstellung noetigen Werte als
     Dict zurueck; render_tool_preview() liest sie nur noch aus."""
     size = 140
     center_x = size / 2

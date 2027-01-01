@@ -185,8 +185,8 @@ def populate_tool_combos(handler, tools) -> None:
         items = []
         for tool in sorted_tools:
             extras = []
-            # LinuxCNC: D = Durchmesser, Radius = D/2 (Funktionsaudit
-            # 2026-09-29; vorher "⌀0.4 R0.4" fuer denselben D-Wert).
+            # LinuxCNC: D = Durchmesser, Radius = D/2 (daher nicht
+            # "⌀0.4 R0.4" fuer denselben D-Wert).
             if tool.d and tool.d > 0:
                 extras.append(f"⌀{tool.d:.2f}".rstrip("0").rstrip(".") if tool.d % 1 else f"⌀{int(tool.d)}")
             if tool.radius_mm and tool.radius_mm > 0:
@@ -203,16 +203,7 @@ def populate_tool_combos(handler, tools) -> None:
     else:
         items = []
 
-    combo_names = [
-        "face_tool",
-        "drill_tool",
-        "groove_tool",
-        "thread_tool",
-        "parting_tool",
-        "parting_undercut_tool",
-        "key_tool",
-    ]
-    for combo_name in combo_names:
+    for combo_name in TOOL_COMBO_NAMES:
         combo = getattr(handler, combo_name, None)
         if combo is None:
             combo = handler._get_widget_by_name(combo_name)
@@ -231,6 +222,26 @@ def populate_tool_combos(handler, tools) -> None:
             if idx >= 0:
                 combo.setCurrentIndex(idx)
         combo.blockSignals(False)
+
+
+TOOL_COMBO_NAMES = (
+    "face_tool", "drill_tool", "groove_tool", "thread_tool", "parting_tool", "parting_undercut_tool", "key_tool",
+)
+
+
+def retranslate_tool_combo_placeholders(handler) -> None:
+    """Der Platzhalter "Werkzeug waehlen" (Eintrag 0, Wert 0) bleibt beim Sprachwechsel nicht in der alten Sprache.
+    Nur der Text dieses Eintrags wird getauscht - Auswahl und Werkzeugeintraege bleiben unveraendert."""
+    text = _tr(handler, "runtime.tool.combo.select")
+    for name in TOOL_COMBO_NAMES:
+        combo = getattr(handler, name, None)
+        if combo is None:
+            lookup = getattr(handler, "_get_widget_by_name", None)
+            combo = lookup(name) if lookup else None
+        if combo is None or not hasattr(combo, "setItemText") or combo.count() < 1:
+            continue
+        if combo.itemData(0) == 0 and combo.itemText(0) != text:
+            combo.setItemText(0, text)
 
 
 def update_tool_previews(handler) -> None:

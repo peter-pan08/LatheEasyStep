@@ -75,7 +75,7 @@ def update_groove_tab_ui(handler) -> None:
         lbl_x = handler._get_widget_by_name("label_20")
         if lbl_x:
             lbl_x.setText(TRANSLATIONS.tr("runtime.groove.label_parting_x0" if is_parting else "text.label_20", lang))
-        # Abstich (Funktionsaudit 2026-09-29): Ende als
+        # Abstich: Ende als
         # Enddurchmesser statt Tiefe; Z ist die Fertigteilkante (Stechbreite
         # auf der Futterseite), deshalb kein waehlbarer Bezugspunkt.
         for name, visible in (

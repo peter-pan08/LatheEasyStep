@@ -18,7 +18,7 @@ TAB_UI_FILES: Dict[str, str] = {
     "tabRelief": "tabRelief.ui",
 }
 
-# LES-024: Step-Liste/Programmverwaltung als eigenes Panel-Modul, nach
+# Step-Liste/Programmverwaltung als eigenes Panel-Modul, nach
 # demselben Muster wie die acht Reiter oben - der Container bleibt im
 # Geruest (lathe_easystep.ui) leer, der tatsaechliche Inhalt (gleiche
 # objectNames wie zuvor direkt im Geruest) kommt aus einer eigenen
@@ -29,7 +29,7 @@ STEP_MANAGEMENT_UI_FILES: Dict[str, str] = {
     "stepActionsPanel": "stepActionsPanel.ui",
 }
 
-# LES-024: Vorschau/Schnittansicht als eigenes Panel-Modul, gleiches
+# Vorschau/Schnittansicht als eigenes Panel-Modul, gleiches
 # Muster. `_dock_preview_below_scroll()` (ui_lifecycle.py) findet
 # `previewWidget`/`previewSliceWidget`/`btn_slice_view` bereits ueber
 # eine rekursive objectName-Suche und verschiebt sie zur Laufzeit an ihre

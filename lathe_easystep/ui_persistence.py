@@ -10,9 +10,10 @@ from typing import List
 from qtpy import QtCore, QtWidgets
 
 from .model import OpType
+from .ui_visibility import HIDDEN_OP_TYPES
 from .tool_geometry_gate import unverified_cause
 from .ui_geometry_ack import GcodeGenerationCancelled
-from .ui_helpers import translate as _tr
+from .ui_helpers import status_notice, translate as _tr
 from .persistence import build_program_data as build_program_data_payload
 from .storage import CURRENT_FORMAT_VERSION, STEP_FILE_PATH_KEY, parse_program_payload, parse_step_payload, atomic_write_json
 from .ui_messages import format_user_error
@@ -43,8 +44,7 @@ def build_program_data(handler):
 
 def write_program_file(handler, file_path: str) -> None:
     """Die .lse enthaelt das vollstaendige Programm mit allen Steps; eigene
-    .step.json-Dateien sind dafuer nicht noetig (Vorlagen-Block 2026-09-29,
-    vorher erzwang LES-047 hier fuer jeden Step einen Dateidialog)."""
+    .step.json-Dateien sind dafuer nicht noetig ."""
     program_path = handler._normalized_file_path(file_path) or file_path
     previous_program_path = handler._current_program_path
     handler._current_program_path = program_path
@@ -59,7 +59,7 @@ def write_program_file(handler, file_path: str) -> None:
 def write_step_file(handler, op, file_path):
     """Step als wiederverwendbare Vorlage schreiben. Der Programmschritt
     wird NICHT mit der Datei verknuepft - spaetere Aenderungen am Step
-    veraendern die Vorlage nie (Vorlagen-Block 2026-09-29)."""
+    veraendern die Vorlage nie."""
     normalized = handler._normalized_file_path(file_path) or file_path
     snapshot = deepcopy(op)
     snapshot.params.pop(STEP_FILE_PATH_KEY, None)
@@ -70,7 +70,7 @@ def write_step_file(handler, op, file_path):
 
 
 def drop_step_file_link(op) -> None:
-    """Altbestand (LES-047): `__step_file_path` koppelte einen Step an eine
+    """Altbestand: `__step_file_path` koppelte einen Step an eine
     .step.json, in die "Aenderungen speichern" zurueckschrieb. Vorlage und
     Programmschritt sind entkoppelt - die Verknuepfung wird beim Laden
     verworfen."""
@@ -86,7 +86,7 @@ def _gcode_lines_with_confirmation(handler, undo: list) -> List[str]:
     Geometriefehler, Futter-Sperrzone) wird unveraendert geworfen - auch im Sammellauf. Abbruch:
     `GcodeGenerationCancelled`, bevor irgendeine Datei angefasst wird.
 
-    19J-2: hat der Anwender im Dialog einen Korrekturwert geprueft (`Confirmation.changes`), erzeugt LES genau mit
+    Hat der Anwender im Dialog einen Korrekturwert geprueft (`Confirmation.changes`), erzeugt LES genau mit
     diesen Werten und dem Token dieser Pruefung; die Werte gehen erst jetzt in die Schritte. `undo` erhaelt den
     Zustand davor - der Aufrufer stellt ihn bei jedem Fehler bis zum geschriebenen Programm wieder her."""
     machine_ack = None
@@ -97,7 +97,7 @@ def _gcode_lines_with_confirmation(handler, undo: list) -> List[str]:
         except Exception as exc:
             draft = _machine_draft_cause(exc)
             if draft is not None and machine_ack is None:
-                # 20E: Maschinenpruefung unvollstaendig -> nur nach ausdruecklicher Bestaetigung als Entwurf erzeugen
+                # Maschinenpruefung unvollstaendig -> nur nach ausdruecklicher Bestaetigung als Entwurf erzeugen
                 if not handler._confirm_machine_draft(draft.report):
                     raise GcodeGenerationCancelled(machine=True) from None
                 machine_ack = draft.report.signature()
@@ -116,7 +116,7 @@ def _gcode_lines_with_confirmation(handler, undo: list) -> List[str]:
         for index, values in changes.items():
             index = int(index)
             op = handler.model.operations[index]
-            # Zustand VOR der ersten Aenderung festhalten (18H): scheitert schon die Uebernahme (z. B. die Anzeige),
+            # Zustand VOR der ersten Aenderung festhalten: scheitert schon die Uebernahme (z. B. die Anzeige),
             # nimmt der Aufrufer alles zurueck und es wird nichts mit halb uebernommenen Werten erzeugt
             undo.append((index, deepcopy(op.params), deepcopy(getattr(handler, "_dirty", None)),
                          getattr(handler, "_status_notice", "")))
@@ -129,7 +129,7 @@ def _gcode_lines_with_confirmation(handler, undo: list) -> List[str]:
 
 
 def _build_lines(handler, token, machine_ack):
-    """Aufruf wie vor 20E (ohne Argumente), solange weder Werkzeug- noch Maschinenfreigabe vorliegt."""
+    """Aufruf ohne Freigabe-Argumente, solange weder Werkzeug- noch Maschinenfreigabe vorliegt."""
     kwargs = {}
     if token is not None:
         kwargs["unverified_ack"] = token
@@ -169,7 +169,7 @@ def write_gcode_file(handler, file_path: str) -> None:
                 pass
             raise
     except BaseException:
-        if undo:                                   # uebernommene Korrekturwerte zuruecknehmen (19J-2)
+        if undo:                                   # uebernommene Korrekturwerte zuruecknehmen
             from .ui_flow import _restore_thread_lengths
             _restore_thread_lengths(handler, undo)
         raise
@@ -177,7 +177,7 @@ def write_gcode_file(handler, file_path: str) -> None:
 
 
 def update_save_step_button_state(handler) -> None:
-    """LES-024 Entscheidung (2026-09-14): 'Step speichern' per Buttonzustand
+    """'Step speichern' per Buttonzustand
     sperren statt die Ungueltigkeit erst beim Klick zu melden. Der Button
     ist nur aktiv, wenn eine Operation in der Step-Liste ausgewaehlt ist -
     exakt dieselbe Bedingung, die `handle_save_step()` unten weiterhin als
@@ -237,10 +237,9 @@ def handle_save_step(handler, *, step_file_filter: str) -> None:
             "LatheEasyStep/StepLastDir",
             "LatheEasyStep/LastDialogDir",
         )
-        # Vorlagen-Block 2026-09-29: der Export aendert weder das Programm
-        # noch dessen Speicherzustand und schreibt keinen G-Code (vorher:
-        # Dirty-Zustand des Steps geloescht, ggf. G-Code neu geschrieben).
-        handler._set_status_notice(_tr(handler, "status.step.template_saved", name=os.path.basename(file_path)))
+        # Der Export aendert weder das Programm noch dessen Speicherzustand und
+        # schreibt keinen G-Code.
+        handler._set_status_notice(status_notice(handler, "status.step.template_saved", name=os.path.basename(file_path)))
     finally:
         handler._runtime.saving_step = False
 
@@ -272,7 +271,7 @@ def handle_load_step(handler, *, step_file_filter: str) -> None:
             QtWidgets.QMessageBox.critical(parent, _tr(handler, "dialog.step.load.title"), _tr(handler, "message.step.open_failed", error=exc))
             return
 
-        # LES-053-Audit-Fund: fehlende/ungueltige Version oder anderweitig
+        # Fehlende/ungueltige Version oder anderweitig
         # ungueltige Step-Daten (z. B. nicht-finite Zahlen, fehlerhafte
         # Pfadpunkte) duerfen keine unbehandelte Exception erzeugen, sondern
         # muessen ueber denselben Dialogpfad wie ein defektes JSON gemeldet
@@ -289,6 +288,10 @@ def handle_load_step(handler, *, step_file_filter: str) -> None:
             return
         if op is None:
             QtWidgets.QMessageBox.warning(parent, _tr(handler, "dialog.step.load.title"), _tr(handler, "message.step.invalid"))
+            return
+        if op.op_type in HIDDEN_OP_TYPES:
+            # Keilnut wird nicht angeboten - Vorlagen dafuer legen keinen neuen Schritt an
+            QtWidgets.QMessageBox.warning(parent, _tr(handler, "dialog.step.load.title"), _tr(handler, "message.keyway.template_unsupported"))
             return
         if op.op_type == OpType.CONTOUR and contour_name_taken(handler, op.params.get("name")):
             # Wie beim Hinzufuegen: Abspanen waehlt Konturen ueber den Namen.
@@ -311,7 +314,7 @@ def handle_load_step(handler, *, step_file_filter: str) -> None:
         )
         handler._update_parting_ready_state()
         handler._setup_groove_tab_ui()
-        # SICHERHEITSFUND 2026-09-20: das Einfuegen eines geladenen Steps in
+        # Das Einfuegen eines geladenen Steps in
         # ein bereits offenes Programm ist eine Strukturaenderung DIESES
         # Programms - genau wie "Operation hinzufuegen"
         # (handle_add_operation(), _mark_program_structure_dirty()). Hier
@@ -325,7 +328,7 @@ def handle_load_step(handler, *, step_file_filter: str) -> None:
             handler._mark_program_structure_dirty()
         except Exception:
             pass
-        handler._set_status_notice(_tr(handler, "status.step.template_loaded", name=os.path.basename(file_path)))
+        handler._set_status_notice(status_notice(handler, "status.step.template_loaded", name=os.path.basename(file_path)))
     finally:
         handler._runtime.loading_step = False
 
@@ -364,7 +367,7 @@ def handle_save_program(handler) -> None:
             handler._clear_dirty_state()
         except Exception:
             pass
-        handler._set_status_notice(_tr(handler, "status.program.saved", name=os.path.basename(file_path)))
+        handler._set_status_notice(status_notice(handler, "status.program.saved", name=os.path.basename(file_path)))
     except Exception as exc:
         QtWidgets.QMessageBox.critical(
             parent or None,
@@ -412,7 +415,7 @@ def handle_load_program(handler) -> None:
             )
             return
 
-        # SICHERHEITSFUND 2026-09-20 (LES-052 Abschnitt 3): das komplette neue
+        # Das komplette neue
         # Programm erst ausserhalb von handler.model aufbauen/validieren -
         # ein Fehler in einer SPAETEREN Operation (_step_data_to_operation()
         # kann z. B. bei einem strukturell ungueltigen path-Eintrag werfen,
@@ -469,8 +472,7 @@ def handle_load_program(handler) -> None:
             handler._clear_dirty_state()
         except Exception:
             pass
-        handler._set_status_notice(
-            _tr(handler, "status.program.loaded", name=os.path.basename(file_path), count=len(ops_data))
+        handler._set_status_notice(status_notice(handler, "status.program.loaded", name=os.path.basename(file_path), count=len(ops_data))
         )
     except Exception as exc:
         QtWidgets.QMessageBox.critical(
@@ -485,10 +487,9 @@ def handle_save_changes(handler) -> None:
     falls verknuepft - den G-Code neu schreiben. Ohne verknuepfte .lse
     fragt "Programm speichern" nach dem Ziel.
 
-    Vorlagen-Block 2026-09-29: Step-Vorlagen (.step.json) werden hier nie
-    geschrieben. Vorher (LES-047) schrieb diese Aktion jeden geaenderten
-    Step in "seine" verknuepfte Step-Datei zurueck bzw. forderte fuer jeden
-    unverknuepften Step einen Dateidialog - ein aus einer Vorlage geladener
+    Step-Vorlagen (.step.json) werden hier nie geschrieben. Die Aktion
+    schreibt keine geaenderten Steps in verknuepfte Step-Dateien und fordert keinen
+    Dateidialog - ein aus einer Vorlage geladener
     und dann angepasster Step ueberschrieb so still die Vorlage."""
     if handler._runtime.saving_changes:
         return
@@ -509,15 +510,14 @@ def handle_save_changes(handler) -> None:
             "LatheEasyStep/LastDialogDir",
         )
         handler._clear_dirty_state()
-        notice = _tr(handler, "status.changes.saved", name=os.path.basename(program_path))
+        notice = status_notice(handler, "status.changes.saved", name=os.path.basename(program_path))
         gcode_path = handler._normalized_file_path(handler._current_gcode_path)
         if gcode_path:
             try:
                 handler._write_gcode_file(gcode_path)
             except GcodeGenerationCancelled:
                 # Programm ist gespeichert; die vorhandene G-Code-Datei bleibt unveraendert.
-                handler._set_status_notice(_tr(
-                    handler, "status.changes.saved_gcode_not_updated",
+                handler._set_status_notice(status_notice(handler, "status.changes.saved_gcode_not_updated",
                     name=os.path.basename(program_path), gcode=os.path.basename(gcode_path)))
                 return
             handler._remember_dialog_path(
@@ -526,7 +526,7 @@ def handle_save_changes(handler) -> None:
                 "LatheEasyStep/GcodeLastDir",
                 "LatheEasyStep/LastDialogDir",
             )
-            notice = _tr(
+            notice = status_notice(
                 handler, "status.changes.saved_with_gcode",
                 name=os.path.basename(program_path), gcode=os.path.basename(gcode_path),
             )

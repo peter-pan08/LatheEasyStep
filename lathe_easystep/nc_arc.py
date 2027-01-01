@@ -1,4 +1,4 @@
-"""Darstellbarkeit eines G2/G3-Bogens mit den AUSGEGEBENEN Werten (G18, G7, G91.1; 2026-10-17).
+"""Darstellbarkeit eines G2/G3-Bogens mit den AUSGEGEBENEN Werten (G18, G7, G91.1).
 
 X ist Durchmesser, I immer ein Radiuswert (inkremental vom Startpunkt), K inkremental in Z. Gemessen lokal mit
 `/usr/bin/rs274` (LinuxCNC 2.10.0~pre2):

@@ -5,6 +5,7 @@ from typing import Dict
 from qtpy import QtWidgets
 
 from .model import OpType
+from .ui_visibility import HIDDEN_OP_TYPES
 from .comments import update_auto_comment
 from .ui_step_list_view import StepListView
 
@@ -103,7 +104,6 @@ def apply_program_header_to_handler(
     set_value(getattr(handler, "program_spindle_max_rpm", None), header.get("spindle_max_rpm"))
     set_value(getattr(handler, "program_park_x", None), header.get("park_x"))
     set_value(getattr(handler, "program_park_z", None), header.get("park_z"))
-    set_value(handler.program_s1, header.get("s1_max"))
     set_value(handler.program_s3, header.get("s3_max"))
 
     set_checked(handler.program_xra_absolute, header.get("xra_absolute"))
@@ -123,8 +123,8 @@ def apply_program_header_to_handler(
         handler.program_name.blockSignals(False)
 
     handler._apply_unit_suffix()
-    # Ausgangspunkt fuer den Futterwechsel (Bedienfehler-Block 2026-10-05):
-    # die geladenen Sperrwerte gehoeren zum geladenen Futter; erst ein
+    # Ausgangspunkt fuer den Futterwechsel 
+    # (die geladenen Sperrwerte gehoeren zum geladenen Futter; erst ein
     # spaeterer Wechsel auf "Kein Futter" setzt sie zurueck.
     try:
         handler._last_chuck_size_mm = handler._chuck_size_mm()
@@ -137,6 +137,12 @@ def apply_program_header_to_handler(
     ):
         handler._apply_chuck_safety_preset()
     handler._update_program_visibility()
+    try:
+        # Rohteil-Hinweiszeile und Beschriftung folgen dem geladenen Kopf (Werte werden unter blockSignals gesetzt)
+        from .ui_visibility import update_stock_info
+        update_stock_info(handler)
+    except Exception:
+        pass
     handler._update_retract_visibility()
     handler._update_subspindle_visibility()
     handler._update_spindle_mode_visibility()
@@ -146,6 +152,8 @@ def sync_form_to_operation(handler, idx: int) -> None:
     if idx < 0 or idx >= len(handler.model.operations):
         return
     op = handler.model.operations[idx]
+    if op.op_type in HIDDEN_OP_TYPES:
+        return                              # Schritt ohne sichtbares Formular - Parameter nie ueberschreiben
     previous_params = dict(op.params or {})
     try:
         handler._log(f"[LatheEasyStep][debug] sync_form_to_operation: idx={idx} op_type={op.op_type}", level="debug")
@@ -172,12 +180,12 @@ def sync_form_to_operation(handler, idx: int) -> None:
     description = handler._describe_operation(op, idx + 1)
     StepListView(handler).set_item_text(idx, description)
     update_auto_comment(op, description)
-    # Anwenderpruefung 2026-09-29: die Uebernahme aus dem Formular markierte
-    # nie "ungespeichert" - eine echte Aenderung an einem geladenen Step
-    # zeigte "Keine offenen Aenderungen" und entging dem Beenden-Schutz.
+    # Die Uebernahme aus dem Formular muss "ungespeichert" markieren - sonst
+    # zeigte eine echte Aenderung an einem geladenen Step "Keine offenen
+    # Aenderungen" und entginge dem Beenden-Schutz.
     # Nur inhaltliche Aenderungen zaehlen; abgeleitete/interne Schluessel
     # (Kommentar, `_...`, Quellkontur) nicht.
-    if _content(previous_params) != _content(op.params):
+    if _content(previous_params) != _content(op.params) and not _form_unchanged_since_load(handler, op):
         try:
             if op.op_type == OpType.PROGRAM_HEADER:
                 handler._mark_dirty(program=True)
@@ -185,6 +193,22 @@ def sync_form_to_operation(handler, idx: int) -> None:
                 handler._mark_dirty(operation_index=idx)
         except Exception:
             pass
+
+
+def _form_unchanged_since_load(handler, op) -> bool:
+    """True, wenn der Formularinhalt dem Stand unmittelbar nach dem Laden dieses Schritts entspricht (keine Eingabe des Anwenders).
+    Dann sind Unterschiede zu den gespeicherten Parametern nur ergaenzte Vorgabewerte aelterer Dateien, keine Aenderung."""
+    baseline = getattr(handler, "_form_baseline", None)
+    if not baseline or baseline.get("op") is not op:
+        return False
+    try:
+        if op.op_type == OpType.PROGRAM_HEADER:
+            collected = handler._collect_program_header()
+        else:
+            collected = handler._collect_params(op.op_type)
+        return dict(_content(collected)) == baseline["content"]
+    except Exception:
+        return False
 
 
 def _content(params: Dict[str, object]) -> Dict[str, object]:

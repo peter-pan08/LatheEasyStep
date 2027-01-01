@@ -49,7 +49,7 @@ def set_tooltip_deep(self, widget, text: str):
     targets = [widget]
     label_name = f"label_{widget.objectName()}" if hasattr(widget, "objectName") else ""
     if label_name:
-        # Perf (LES-027, 2026-09-10, dritte Runde): der eigentliche
+        # Performance: der eigentliche
         # verbleibende Flaschenhals lag NICHT in `apply_registered_tooltips`
         # selbst (dort bereits auf den Cache umgestellt), sondern HIER -
         # diese Funktion wird pro Zielwidget aufgerufen und rief bisher fuer
@@ -166,7 +166,7 @@ def fallback_tooltip_text(self, widget) -> str:
 
 
 def apply_registered_tooltips(self, lang: str):
-    # Perf (LES-027, 2026-09-10): `_get_widget_by_name()` ist die robuste,
+    # Perf: `_get_widget_by_name()` ist die robuste,
     # aber teure Auflösung (mehrfacher `findChild`-Baumdurchlauf inkl.
     # Panel-Scope-Suche PRO Aufruf) - bei 169 registrierten Tooltip-
     # Schlüsseln real mit >16s gemessen. `_widgets_by_name()` nutzt
@@ -178,7 +178,7 @@ def apply_registered_tooltips(self, lang: str):
     # "contour table candidates"), bekam bisher nur an EINER Stelle einen
     # Tooltip - das ist eine echte Korrektur, nicht nur schneller.
     #
-    # Ergaenzung 2026-09-10 (zweite Runde): trotz Cache-Nutzung blieben real
+    # Trotz Cache-Nutzung blieben real
     # noch ~6.7s fuer 169 Eintraege (statt der aus `_apply_combo_translations`
     # erwarteten <0.5s) - Zaehler/Slowest-Log ergaenzt, um zu klaeren, ob das
     # an verbleibenden Cache-Misses oder an der intrinsischen Kosten von

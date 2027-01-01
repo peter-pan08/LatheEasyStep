@@ -30,7 +30,7 @@ TAB_TRANSLATIONS = {
 def _looks_like_panel_widget(widget: QtWidgets.QWidget | None) -> bool:
     """Return True when a widget is the actual LatheEasyStep panel root.
 
-    LES-024: `listOperations` selbst ist seit der Auslagerung von Step-
+    `listOperations` selbst ist seit der Auslagerung von Step-
     Liste/Programmverwaltung in ein eigenes Panel-Modul (`ui_parts/
     stepListPanel.ui`) nicht mehr statisch im Geruest vorhanden - es wird
     erst asynchron in `finalize_ui_ready()` nachgeladen. Diese Funktion
@@ -85,7 +85,6 @@ UI_TEXT_KEYS = {
     "label_prog_chuck_x_min": "text.label_prog_chuck_x_min",
     "label_prog_chuck_x_max": "text.label_prog_chuck_x_max",
     "label_prog_chuck_z_limit": "text.label_prog_chuck_z_limit",
-    "label_prog_s1": "text.label_prog_s1",
     "label_prog_s3": "text.label_prog_s3",
     "program_has_subspindle": "text.program_has_subspindle",
     "label_prog_name": "text.label_prog_name",
@@ -1005,18 +1004,6 @@ COMBO_ITEM_REGISTRY = {
         ]
     ]
 }
-
-
-def text_key_for_object(name: str) -> str | None:
-    return UI_TEXT_KEYS.get(name)
-
-
-def tooltip_key_for_object(name: str) -> str | None:
-    return UI_TOOLTIP_KEYS.get(name)
-
-
-def tab_title_key(name: str) -> str | None:
-    return TAB_TITLE_KEYS.get(name)
 
 
 def combo_items(name: str):

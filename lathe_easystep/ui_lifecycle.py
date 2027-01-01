@@ -139,7 +139,7 @@ def bootstrap_widget_refs(handler) -> None:
         "label_prog_xra", "program_xri", "label_prog_xri", "program_zra", "label_prog_zra",
         "program_zri", "label_prog_zri", "program_xra_absolute", "program_xri_absolute",
         "program_zra_absolute", "program_zri_absolute", "program_xt_absolute",
-        "program_zt_absolute", "program_s1", "label_prog_s1", "program_s3", "label_prog_s3",
+        "program_zt_absolute", "program_s3", "label_prog_s3",
         "program_spindle", "program_tool", "program_npv", "program_spindle_mode",
         "program_spindle_max_rpm", "program_toolchange_position_mode", "program_park_mode", "program_toolchange_coords",
         "program_park_coords", "program_park_x", "program_park_z",
@@ -255,7 +255,7 @@ def finalize_ui_ready(handler) -> None:
             # sichtbar) - ohne diesen Aufruf blieben z. B. Drehzahl- UND
             # Schnittgeschwindigkeitsfeld gleichzeitig sichtbar, bis zufaellig eine
             # andere Aktion (Reiterwechsel, globale Aenderung) die Korrektur ausloest
-            # (realer Bugreport: "es darf nur einer der beiden Werte sichtbar sein").
+            #.
             handler._update_spindle_mode_visibility()
         except Exception:
             pass
@@ -388,6 +388,16 @@ def finalize_ui_ready(handler) -> None:
             handler.tab_params is not None,
         ])
         if critical_ok:
+            try:
+                from .ui_layout import apply_layout
+                apply_layout(handler)          # Betriebsartabhaengige Aufteilung, kompakte Formulare, Schrittliste, Fenstergroesse
+            except Exception as exc:
+                handler._log(f"[LatheEasyStep] layout setup failed: {exc}", level="warning")
+            try:
+                from .ui_wheel_guard import install as install_wheel_guard
+                install_wheel_guard(handler)   # Mausrad aendert nur fokussierte Felder
+            except Exception as exc:
+                handler._log(f"[LatheEasyStep] wheel guard failed: {exc}", level="warning")
             if not getattr(handler, "_machine_profile_started", False):
                 handler._machine_profile_started = True
                 try:
@@ -430,7 +440,7 @@ def _dock_preview_above_scroll(handler) -> None:
     preview_slice = root.findChild(QtWidgets.QWidget, "previewSliceWidget", QtCore.Qt.FindChildrenRecursively)
     button = root.findChild(QtWidgets.QAbstractButton, "btn_slice_view", QtCore.Qt.FindChildrenRecursively)
     reset_button = root.findChild(QtWidgets.QAbstractButton, "btn_reset_view", QtCore.Qt.FindChildrenRecursively)
-    # Raster/Fang/Konturpunkte (2026-10-04) gehoeren ebenfalls in die Leiste.
+    # Raster/Fang/Konturpunkte gehoeren ebenfalls in die Leiste.
     grid_controls = [widget for widget in (
         root.findChild(QtWidgets.QAbstractButton, "btn_contour_edit_points", QtCore.Qt.FindChildrenRecursively),
         root.findChild(QtWidgets.QAbstractButton, "btn_preview_grid", QtCore.Qt.FindChildrenRecursively),
@@ -444,7 +454,7 @@ def _dock_preview_above_scroll(handler) -> None:
         return
     container = root.findChild(QtWidgets.QWidget, "previewDockContainer", QtCore.Qt.FindChildrenRecursively)
     if container is None:
-        # LES-024: previewWidget/previewSliceWidget/btn_slice_view koennen
+        # PreviewWidget/previewSliceWidget/btn_slice_view koennen
         # heute aus einem eigenen Panel-Modul (ui_parts/previewPanel.ui,
         # geladen in einen anfangs leeren "previewPanel"-Container im
         # Scroll-Bereich) stammen. Nach dem Reparenting unten bleibt dieser
@@ -484,7 +494,7 @@ def _dock_preview_above_scroll(handler) -> None:
             preview_slice.setMinimumWidth(240)
         except Exception:
             pass
-        # LES-050: Vorschau und Parameterbereich werden durch einen vertikalen
+        # Vorschau und Parameterbereich werden durch einen vertikalen
         # Splitter getrennt. Die Vorschau bleibt oben, kann aber nun fuer eine
         # Detailpruefung vergroessert oder zugunsten der Parameter verkleinert
         # werden.
@@ -501,7 +511,7 @@ def _dock_preview_above_scroll(handler) -> None:
             splitter.setStretchFactor(1, 1)
             right_layout.insertWidget(max(0, scroll_index), splitter, 1)
             splitter.setSizes([180, 520])
-            # LES-050: gemerkte Aufteilung aus einer frueheren Sitzung
+            # Gemerkte Aufteilung aus einer frueheren Sitzung
             # wiederherstellen, falls plausibel - sonst bleibt es bei der
             # sicheren Standardaufteilung oben.
             _restore_splitter_sizes(splitter, _PREVIEW_PARAMS_SPLITTER_SETTINGS_KEY, (140, 100))
@@ -513,7 +523,7 @@ def _dock_preview_above_scroll(handler) -> None:
             # button away from old_parent (Qt removes a widget from its
             # previous layout automatically). Only a leftover spacer item
             # (no QWidget) can remain. Merely hiding the now-empty widget
-            # was NOT enough (real screenshot comparison, LES-024): its
+            # was NOT enough (verified by a screenshot comparison): its
             # outer shell container (previewPanel) still occupied a
             # QVBoxLayout item slot in the scroll area, and that leftover
             # inter-item spacing was enough to shift how much height the
@@ -574,7 +584,7 @@ def _grid_buttons_min_width(panel) -> int:
 
 
 def fit_workspace_minimums(handler) -> None:
-    """20F-1: die festen Mindestbreiten 330/380 gelten fuer die deutschen Texte; in einer anderen Sprache (z. B. Spanisch: 'Guardar como
+    """Die festen Mindestbreiten 330/380 gelten fuer die deutschen Texte; in einer anderen Sprache (z. B. Spanisch: 'Guardar como
     plantilla') waeren die Buttons sonst unter ihre Textbreite gequetscht. Mindestbreite = max(Grundwert, tatsaechlicher Bedarf)."""
     root = getattr(handler, "root_widget", None) or handler._find_root_widget()
     if root is None:
@@ -610,7 +620,7 @@ def _install_workspace_splitter(handler) -> None:
     right_layout.setParent(None)
     right_panel = QtWidgets.QWidget(root)
     right_panel.setObjectName("rightWorkspacePanel")
-    # LES-050 Regressionsfund: 360/190 stammten aus der Zeit vor den
+    # Die Mindestbreiten 360/190 waeren zu klein: sie stammen aus der Zeit vor den
     # zweispaltigen Button-Grids (stepListPanel/stepActionsPanel, siehe
     # ui_parts/*.ui) und lagen unter deren tatsaechlichem minimumSizeHint -
     # die Buttons wurden dadurch unterhalb ihrer Textbreite zusammengepresst.
@@ -628,7 +638,7 @@ def _install_workspace_splitter(handler) -> None:
     splitter.addWidget(right_panel)
     splitter.setStretchFactor(0, 0)
     splitter.setStretchFactor(1, 1)
-    # LES-050 Regressionsfund (eingebettetes QtDragon-Panel): dessen
+    # Eingebettetes QtDragon-Panel: dessen
     # gemerkte Fenstergroesse kann der Tab-Flaeche weniger Breite geben, als
     # unsere Mindestbreite braucht (live beobachtet: 638px verfuegbar vs.
     # 710px benoetigt) - ohne Scroll-Wrapper wurde die zweite Button-Spalte
@@ -644,7 +654,7 @@ def _install_workspace_splitter(handler) -> None:
     workspace_scroll.setWidgetResizable(True)
     workspace_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
     workspace_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
-    # 20F-1: ist die Host-Flaeche niedriger als Vorschau + Parameterbereich + Aktionen zusammen (eingebettet ca. 640 x 350), bekam der
+    # ist die Host-Flaeche niedriger als Vorschau + Parameterbereich + Aktionen zusammen (eingebettet ca. 640 x 350), bekam der
     # Parameterbereich bisher die Resthoehe nahe null - die Formulare der Reiter waren nicht erreichbar. Vertikal darf der Arbeitsbereich
     # daher scrollen; ist genug Platz da, fuellt er die Flaeche wie zuvor (widgetResizable).
     workspace_scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
@@ -655,7 +665,7 @@ def _install_workspace_splitter(handler) -> None:
     workspace_scroll.setWidget(splitter)
     outer.addWidget(workspace_scroll)
     splitter.setSizes([340, 700])
-    # LES-050: gemerkte Aufteilung aus einer frueheren Sitzung
+    # Gemerkte Aufteilung aus einer frueheren Sitzung
     # wiederherstellen, falls plausibel (mindestens so breit wie die
     # gemessenen Mindestbreiten der Button-Grids) - sonst bleibt es bei der
     # sicheren Standardaufteilung oben.
@@ -666,12 +676,12 @@ def _install_workspace_splitter(handler) -> None:
     splitter.splitterMoved.connect(
         lambda *_args: _persist_splitter_sizes(splitter, _WORKSPACE_SPLITTER_SETTINGS_KEY)
     )
-    # LES-050: das Gesamtfenster darf nicht schmaler werden, als beide
+    # Das Gesamtfenster darf nicht schmaler werden, als beide
     # Splitterseiten zusammen an Mindestbreite brauchen - sonst wuerde der
     # Splitter selbst innerhalb seines eigenen Minimums wieder Buttontext
     # abschneiden muessen. +40px Reserve fuer Splitter-Griff/Aussenraender.
     #
-    # REGRESSIONSFUND (eingebettetes QtDragon-Panel, 2026-09-15): hier auf
+    # Eingebettetes QtDragon-Panel: hier auf
     # `root` selbst gesetzt, zwang das root dazu, breiter zu sein als sein
     # eigener Elterncontainer innerhalb der QtDragon-Tab-Flaeche (live
     # beobachtet: root auf 750px erzwungen, Elterncontainer aber nur 592px

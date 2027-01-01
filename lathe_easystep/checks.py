@@ -9,10 +9,9 @@ from .gcode_safety import validate_chuck_segment
 from .gcode_utils import gcode_comment, is_internal_side, is_left_hand, thread_taper
 from .jaw_limit import nose_center_offset, tool_nose
 from .model import OpType
+from .tool_geometry_gate import REASON_IJ_VALID, classify_ij
 from .presets import thread_preset_values
 
-
-ValidationError = Tuple[int, str]  # (Elementindex, Beschreibung)
 
 # validate_program_setup() und ihre Hilfsfunktionen liefern KEINEN fertig
 # lokalisierten Text, sondern stabile, sprachunabhaengige Warnungen
@@ -66,29 +65,6 @@ def format_warning(warning: CheckWarning, lang: str | None = None) -> str:
     return gcode_comment(key, lang, **params)
 
 
-def validate_contour(contour) -> List[ValidationError]:
-    """Einfache Plausibilitätschecks für eine Kontur.
-
-    Ziel:
-      - Bei der Programmierung direkt sinnvolle Fehlermeldungen anzeigen.
-      - Hier nur Minimalchecks, später erweiterbar.
-    """
-    errors: List[ValidationError] = []
-
-    if contour.is_empty():
-        errors.append((-1, "Kontur enthält keine Elemente."))
-
-    for idx, elem in enumerate(contour.elements):
-        elem_type = str(getattr(elem, "type", ""))
-        if "ARC_CONCAVE" in elem_type or "ARC_CONVEX" in elem_type:
-            if getattr(elem, "radius", None) is None:
-                errors.append((idx, "Bogen ohne Radius definiert."))
-            if getattr(elem, "cw", None) is None:
-                errors.append((idx, "Bogen ohne Drehrichtung (G2/G3) definiert."))
-
-    return errors
-
-
 def _is_internal_machining_op(op_type: str, params: Dict[str, object]) -> bool:
     if op_type == "abspanen":
         return is_internal_side(params.get("side", 0))
@@ -107,7 +83,7 @@ def _check_drill_before_internal_machining(
     -Gewinde), braucht diese Bohrung bereits vorher - sonst faehrt es in
     Vollmaterial. Warnt, sobald eine Innenbearbeitung vor der ersten Bohrung
     (oder ganz ohne Bohrung) in der Ablaufreihenfolge steht - ausser das
-    Rohteil hat bereits eine Bohrung (Rohr, XI > 0; Fund 2026-09-28)."""
+    Rohteil hat bereits eine Bohrung (Rohr, XI > 0)."""
     shape = str((settings or {}).get("shape") or "").strip().lower()
     try:
         raw_bore = float((settings or {}).get("xi") or 0.0)
@@ -174,7 +150,7 @@ def _check_duplicate_operations(operations: List[object], warnings: List[CheckWa
             seen[key] = idx
 
 
-# Funktionsaudit 2026-09-29: die fruehere Pruefung "Werkzeugart aus Q"
+# Die fruehere Pruefung "Werkzeugart aus Q"
 # (`_check_tool_kind_matches_operation`) entfaellt. Q ist in LinuxCNC die
 # Schneidenlage (0-9), keine Werkzeugart; mit der realen tool.tbl meldete sie
 # bei fast jeder Zuordnung einen Widerspruch (T01 DCMT Q2 "Bohrwerkzeug").
@@ -195,19 +171,19 @@ def _tool_snapshot_value_differs(old_value: object, new_value: object, *, tol: f
 
 
 def _check_tool_matches_snapshot(operations: List[object], tools: Dict[int, object], warnings: List[CheckWarning]) -> None:
-    """LES-032/LES-053 (Format v2): `op.params["tool_snapshot"]` (siehe
+    """`op.params["tool_snapshot"]` (siehe
     `tools.py::build_tool_snapshot()`) haelt fest, welche Radius-/
     Orientierungs-/Einstichbreiten-Werte beim letzten Speichern dieser
     Operation tatsaechlich galten. Weicht die AKTUELL geladene Tooltable
     davon ab, wurde das Werkzeug an dieser Nummer seither veraendert oder
-    ausgetauscht - nur eine Warnung, keine Sperre (LES-032-Anforderung).
+    ausgetauscht - nur eine Warnung, keine Sperre.
 
     Nur Operationen MIT Snapshot werden geprueft: ueber Format v1 geladene
     (und nach v2 migrierte) Altprogramme haben keinen Snapshot - dafuer
     entsteht bewusst KEINE Warnung, da kein historischer Vergleichswert
     existiert (siehe `storage.py::_migrate_v1_to_v2`). Fehlt das Werkzeug in
     der aktuellen Tabelle komplett, meldet das bereits separat
-    `validate_tool_table_completeness()` (LES-028) - hier keine Dopplung."""
+    `validate_tool_table_completeness()` - hier keine Dopplung."""
     for idx, op in enumerate(operations):
         params = getattr(op, "params", {}) or {}
         snapshot = params.get("tool_snapshot")
@@ -254,7 +230,7 @@ def _check_tool_matches_snapshot(operations: List[object], tools: Dict[int, obje
 def _check_groove_reaches_chuck_no_go_zone(
     operations: List[object], tools: Dict[int, object], settings: Dict[str, object], warnings: List[CheckWarning]
 ) -> None:
-    """LES-032: Erreichbarkeits-/Werkzeughuellenpruefung mit Tooltable-Daten.
+    """Erreichbarkeits-/Werkzeughuellenpruefung mit Tooltable-Daten.
 
     Bisher wurde die Futter-Sperrzone (`chuck_no_go_x_min/x_max/z_limit`,
     siehe `gcode_safety.py::validate_chuck_segment()`) nur fuer die
@@ -309,8 +285,43 @@ def _check_groove_reaches_chuck_no_go_zone(
                 break
 
 
+def thread_tool_data_state(tools: Dict[int, object], tool_num: int) -> str | None:
+    """Zustand der Werkzeugdaten fuer die G76-Pruefungen - `table_missing` (keine Werkzeugtabelle geladen),
+    `entry_missing` (Nummer nicht in der geladenen Tabelle), `geometry_incomplete` (Schneidenlage Q/Radius D oder
+    Kantenwinkel I/J nicht verwertbar) oder None (Daten vollstaendig). Eine fehlende Pruefmoeglichkeit ist keine
+    nachgewiesene Kollision und keine bestandene Pruefung."""
+    if not tools:
+        return "table_missing"
+    if tool_num <= 0 or tool_num not in tools:
+        return "entry_missing"
+    nose_radius, nose_q = tool_nose({"tools": tools}, tool_num)
+    if not (nose_radius > 1e-3 and nose_q in range(1, 10)) or classify_ij(tools[tool_num]) != REASON_IJ_VALID:
+        return "geometry_incomplete"
+    return None
+
+
+def validate_thread_tool_data(operations: List[object], tools: Dict[int, object]) -> List[CheckWarning]:
+    """Sichtbarer Hinweis im Panel, wenn die Werkzeugpruefungen eines Gewinde-Steps wegen fehlender
+    Werkzeugdaten nicht oder nur eingeschraenkt moeglich sind. Nur Hinweis (das Programm bleibt erzeugbar); getrennt
+    von `validate_program_setup`, damit der G-Code-Kopf unveraendert bleibt - der Generator vermerkt dieselbe
+    Luecke bei der Erzeugung selbst (Kommentar, Bestaetigung)."""
+    warnings: List[CheckWarning] = []
+    for idx, op in enumerate(operations):
+        if getattr(op, "op_type", None) != OpType.THREAD:
+            continue
+        params = getattr(op, "params", {}) or {}
+        try:
+            tool_num = int(float(params.get("tool", 0) or 0))
+        except Exception:
+            tool_num = 0
+        state = thread_tool_data_state(tools, tool_num)
+        if state is not None:
+            _warn(warnings, f"warning.thread_tool_{state}", step=idx + 1, tool_num=tool_num)
+    return warnings
+
+
 def validate_tool_table_completeness(operations: List[object], tools: Dict[int, object]) -> None:
-    """LES-028: jede verwendete Werkzeugnummer muss einen Eintrag in der
+    """Jede verwendete Werkzeugnummer muss einen Eintrag in der
     geladenen Werkzeugtabelle haben, sobald ueberhaupt eine geladen wurde.
 
     Ohne geladene Tabelle (leeres/fehlendes `tools`-Dict - z. B. reine
@@ -371,8 +382,8 @@ def _profile_radius_at(points, z: float):
 
 
 def _check_internal_thread_bore(operations: List[object], settings: Dict[str, object], warnings: List[CheckWarning]) -> None:
-    """Funktionsaudit 2026-09-29 (Anwenderpruefung: M30x3,5 in einer
-    Ø29-Bohrung ohne Hinweis erzeugt). Ist die Bohrung im Gewindebereich aus
+    """Warnt vor einer zu weiten Bohrung fuer ein Innengewinde (z. B. M30x3,5 in einer
+    Ø29-Bohrung). Ist die Bohrung im Gewindebereich aus
     den Programmdaten bekannt - Innenkontur (Abspanen innen), Bohren-Step
     (Ø bis Bohrtiefe) oder Rohr (XI) - und groesser als der Kerndurchmesser
     plus Toleranz 6H (ISO 965-1), entsteht das Gewindeprofil nur teilweise.
@@ -448,7 +459,7 @@ def _check_internal_thread_bore(operations: List[object], settings: Dict[str, ob
             bore_r = value if bore_r is None else min(bore_r, value)
         if bore_r is None:
             continue
-        # Dieselbe Kerngeometrie wie Freistich-Zuordnung und Startpruefung (F4).
+        # Dieselbe Kerngeometrie wie Freistich-Zuordnung und Startpruefung.
         minor = thread_core_diameter({"diameter": major}, op)
         if minor is None:
             continue
@@ -468,7 +479,7 @@ def _check_internal_thread_bore(operations: List[object], settings: Dict[str, ob
 
 
 def _check_din76_relief_release(operations: List[object], warnings: List[CheckWarning]) -> None:
-    """DIN-76-Freistiche (19I-4): Konflikte, offene Entscheidungen und nicht bewertbare Geometrie schon in der
+    """DIN-76-Freistiche: Konflikte, offene Entscheidungen und nicht bewertbare Geometrie schon in der
     Programmpruefung, vor dem Start der NC-Erzeugung - dieselben Regeln und dieselben Meldungstexte wie die Erzeugung,
     die in jedem dieser Faelle ablehnt (keine NC-Freigabe)."""
     numbers = {id(op): index + 1 for index, op in enumerate(operations)}
@@ -502,7 +513,7 @@ def validate_program_setup(operations: List[object], settings: Dict[str, object]
         except Exception:
             tool_num = 0
         tool = tools.get(tool_num) if tool_num > 0 else None
-        # 19J: Werkzeug und Bearbeitungsseite prueft der Generator aus Q/D/I/J (bestaetigungspflichtige
+        # Werkzeug und Bearbeitungsseite prueft der Generator aus Q/D/I/J (bestaetigungspflichtige
         # Werkzeugwarnung `nose_outside_cutting_side`) - keine Vermutung aus dem Kommentartext mehr
         if op_type == "contour":
             name = str(params.get("name") or "").strip()
@@ -534,12 +545,12 @@ def validate_program_setup(operations: List[object], settings: Dict[str, object]
                 _warn(warnings, "warning.thread_start_outside_stock")
             if end_z < z_min - 1e-9 or end_z > z_max + 1e-9:
                 _warn(warnings, "warning.thread_end_outside_stock")
-            # Auslauf E gegen die Ueberdeckung f des automatischen DIN-Freistichs (2026-10-18): E liegt innerhalb der
+            # Auslauf E gegen die Ueberdeckung f des automatischen DIN-Freistichs: E liegt innerhalb der
             # Gewindelaenge - bei E > f endet das volle Gewinde vor dem Freistich. Funktionshinweis, keine Kollision;
             # E und Freistich bleiben unveraendert.
             # (die Ueberdeckung f ist erst mit der zugeordneten Kontur bekannt - Pruefung unten bei den Abspan-Steps)
             if tool is not None:
-                # Schneidenlage (18H): G76 beschreibt die Bahn des Steuerpunkts; LES rechnet die Gewindetiefe fuer die
+                # Schneidenlage: G76 beschreibt die Bahn des Steuerpunkts; LES rechnet die Gewindetiefe fuer die
                 # Schneidenspitze als Steuerpunkt. Liegt die Schneide laut Q/D tiefer (z. B. Q9: Mittelpunkt), schneidet
                 # sie um diesen Betrag tiefer
                 nose_radius, nose_q = tool_nose({"tools": tools}, tool_num)
@@ -551,7 +562,7 @@ def validate_program_setup(operations: List[object], settings: Dict[str, object]
                               radius=f"{nose_radius:.3f}", extra=f"{extra:.3f}")
             standard = params.get("standard")
             if isinstance(standard, dict):
-                # Realer Fund: "standard" (Preset-Metadaten, z. B. label_key
+                # "standard" (Preset-Metadaten, z. B. label_key
                 # "m30x3_5") und das tatsaechlich fuer die G76-Erzeugung
                 # verwendete "pitch"/"major_diameter" koennen auseinanderlaufen,
                 # wenn ein Preset gewaehlt und danach manuell ueberschrieben
@@ -595,7 +606,7 @@ def validate_program_setup(operations: List[object], settings: Dict[str, object]
                         except (TypeError, ValueError):
                             continue
                         target = expected[field_key]
-                        # Fund 2026-09-28: Presets liefern ungerundete Werte
+                        # Presets liefern ungerundete Werte
                         # (z. B. 2,5 * 0,6134 = 1,5335), die Eingabefelder
                         # halten 3 Nachkommastellen. Ein per Button
                         # uebernommenes Preset darf nicht als Konflikt gelten.
@@ -614,7 +625,7 @@ def validate_program_setup(operations: List[object], settings: Dict[str, object]
         contour_name = str(params.get("contour_name") or "").strip()
         contour_op = contour_by_name.get(contour_name)
         if contour_op is None:
-            # SICHERHEITSFUND 2026-09-13: eine ABSPANEN-Operation verweist
+            # Eine ABSPANEN-Operation verweist
             # per contour_name auf eine CONTOUR-Operation. Wird diese Kontur
             # spaeter geloescht (oder umbenannt), blieb das bisher hier
             # STUMM - erst bei "Programm erzeugen"/"Speichern" kam ein
@@ -644,7 +655,7 @@ def validate_program_setup(operations: List[object], settings: Dict[str, object]
             if settings.get(settings_key) in (None, ""):
                 _warn(warnings, "warning.retract_plane_not_set", axis_key=settings_key.upper())
         # Hinterschnitte, die das Schruppwerkzeug nicht erreicht und stehen
-        # laesst (2026-10-01) - schon beim Schrupp-Step melden; beim
+        # laesst - schon beim Schrupp-Step melden; beim
         # Schlicht-Step vorab, was die Erzeugung ablehnen wird. Gleiche
         # Klassifikation wie die Erzeugung; Gewindefreistiche wie dort.
         try:

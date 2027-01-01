@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from .contour_features import primitive_to_points, segment_feature
@@ -10,7 +11,7 @@ from .gcode_utils import LocalizedValueError
 from .nc_arc import primitive_arc_problem
 from .presets.din_relief_presets import preset_thread_size
 from .undercut_feature import basic_profile, din76_feature
-from .undercut_fit import fit_din76, fit_thread_relief
+from .undercut_fit import FitConflict, fit_din76, fit_thread_relief
 
 
 def _is_internal(value: object) -> bool:
@@ -21,13 +22,12 @@ def _is_left_hand(value: object) -> bool:
     return str(value or "").strip().lower() in ("1", "left", "links", "lh")
 
 
-# Gewindefreistich (19I-4): der Anwender waehlt nur Kein / Normal / Kurz; die DIN-76-Form (aussen A/B, innen C/D) und
+# Gewindefreistich: der Anwender waehlt nur Kein / Normal / Kurz; die DIN-76-Form (aussen A/B, innen C/D) und
 # die ganze Geometrie kommen aus `undercut_feature.din76_feature` - es gibt keine zweite Freistichberechnung.
 RELIEF_OFF = "off"
 RELIEF_NORMAL = "normal"
 RELIEF_SHORT = "short"
 RELIEF_UNDECIDED = "undecided"          # altes Projekt mit unbekannter Einstellung: Anwender muss waehlen, NC gesperrt
-RELIEF_MODES = (RELIEF_OFF, RELIEF_NORMAL, RELIEF_SHORT)
 SURFACE_NOMINAL_MODE = "nominal"
 SURFACE_ACTUAL_MODE = "actual"
 _RELIEF_OFF_VALUES = ("", "off", "aus", "none", "kein", "0", "false")
@@ -178,7 +178,7 @@ def _relief_template(diameter: float, pitch: float, internal: bool, short: bool,
 
 
 def relief_op_spec(params: Dict[str, object]) -> Dict[str, object] | None:
-    """Freistich-Vorlage des Reiters "Freistich" (19I-4): wie beim Gewinde nur Normal / Kurz, alle Normmasse aus
+    """Freistich-Vorlage des Reiters "Freistich": wie beim Gewinde nur Normal / Kurz, alle Normmasse aus
     `din76_feature`. Die Stirn (Schulter) ist hier eine Eingabe (`face_z`), die Richtung Stirn -> Gewinde ebenso;
     die Zuordnung zur Kontur und die Bauraumpruefung sind dieselben wie beim Gewindereiter. `bore_diameter` > 0 waehlt
     ausdruecklich die tatsaechliche Bohrung (nur innen) statt des Normmasses D1; 0 = Normmass."""
@@ -253,7 +253,7 @@ def contour_relief_spec(feature: Dict[str, object], p_prev: Tuple[float, float],
 
 
 def thread_core_diameter(feature: Dict[str, object], thread_op: object) -> float | None:
-    """Kerndurchmesser des Gewindes (F4). Bei Innengewinde liegt die Kontur
+    """Kerndurchmesser des Gewindes. Bei Innengewinde liegt die Kontur
     (Bohrung) auf diesem Mass, nicht auf dem Nenndurchmesser. Metrisch ist
     D1 = D - 1,0825*P (ISO-Norm, wie checks.py); die LES-Groesse
     `thread_depth` ist die doppelte radiale Schnitttiefe (G76 K) und darf
@@ -299,7 +299,7 @@ def _minor_tol(pitch: float) -> float:
     return best
 
 
-# Kantenarten "Fase": seit Format 5 (2026-10-18) gleiche Schenkel in Werkstueckmass; `CHAMFER_LEGACY` ist die Fase
+# Kantenarten "Fase": seit Format 5 gleiche Schenkel in Werkstueckmass; `CHAMFER_LEGACY` ist die Fase
 # aus aelteren Programmen (Mass in Durchmesserkoordinaten), beim Laden migriert (storage._migrate_v4_to_v5).
 CHAMFER_KINDS = ("chamfer", "fase")
 CHAMFER_LEGACY = "chamfer_legacy"
@@ -368,10 +368,27 @@ def thread_relief_binding(params: Dict[str, object], feature: Dict[str, object],
     try:
         result = fit_thread_relief(contour, bore_diameter=bore, bore_range=bore_range, with_candidates=True, **common)
     except Din76Error:
-        # gewaehlte tatsaechliche Bohrung ausserhalb des Gewindes (<= 0 oder >= Nenn-Ø): nicht verwendbar - es bleibt
-        # beim Befund gegen das Normmass (Oberflaechenversatz), ohne Vorschlag
-        return None, fit_thread_relief(contour, with_candidates=False, **common)
+        # gewaehlte tatsaechliche Bohrung ausserhalb des Gewindes (<= 0 oder >= Nenn-Ø): nicht verwendbar. Der Befund gegen
+        # das Normmass bleibt (ohne Vorschlag), meldet aber die tatsaechliche Ursache: Bohrung ausserhalb des zulaessigen
+        # Bereichs - nicht mehr "Oberflaechenversatz", der die ohnehin gewaehlte Bohrung erneut empfahl
+        return None, _bore_outside_window(fit_thread_relief(contour, with_candidates=False, **common), bore, bore_range)
     return (_bind(feature, result) if result.releasable else None), result
+
+
+def _bore_outside_window(result, bore, bore_range):
+    """Ersetzt den Oberflaechenversatz-Befund durch `bore_out_of_range`, wenn die gewaehlte tatsaechliche Bohrung ausserhalb
+    des Gewindes liegt (kein Din76Error-faehiger Wert). Alles andere bleibt unveraendert."""
+    if bore is None or bore_range is None:
+        return result
+    offset = next((c for c in result.conflicts if c.kind == "surface_offset"), None)
+    if offset is None:
+        return result
+    lo, hi = float(bore_range[0]), float(bore_range[1])
+    amount = (lo - bore) if bore < lo else (bore - hi)
+    moved = FitConflict("bore_out_of_range", offset.z_from, offset.z_to, (float(bore), offset.position[1]),
+                        offset.elements, max(0.0, amount),
+                        detail={"bore_diameter": float(bore), "range_min": lo, "range_max": hi})
+    return replace(result, conflicts=tuple(moved if c is offset else c for c in result.conflicts))
 
 
 def contour_relief_problems(params: Dict[str, object]) -> List[Dict[str, object]]:
@@ -646,7 +663,7 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
         segments = params or []
 
     if len(pts) < 2:
-        # SICHERHEITSFUND 2026-09-20 (LES-052 Abschnitt 3): fruehere Version
+        # Fruehere Version
         # gab hier eine blanke Liste zurueck, obwohl jeder andere Rueckgabepfad
         # dieser Funktion ein Dict mit finish_primitives/feature_primitives/...
         # liefert - build_contour_path()s variants["finish_primitives"] warf
@@ -699,7 +716,7 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
             "ccw": bool(ccw),
         })
 
-    # Kantenradien/Fasen (2026-10-17): Laengenbedarf je Ecke im RADIUSMASS (X/2, Z) auf ihren beiden Nachbarsegmenten.
+    # Kantenradien/Fasen: Laengenbedarf je Ecke im RADIUSMASS (X/2, Z) auf ihren beiden Nachbarsegmenten.
     # Beanspruchen zwei Kanten zusammen mehr als ein Segment hergibt, werden beide anteilig verkleinert (vorher nahm
     # jede bis 99,9 % des Segments fuer sich - die Kontur lief zurueck). Jede Abweichung vom gewuenschten Radius steht
     # in `edge_adjustments` (Generator: Hinweis oder Sperre je nach Materialseite), nie stillschweigend.
@@ -774,8 +791,8 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
                         tan_half = math.tan(ang / 2.0)
                         if tan_half <= 1e-9:
                             r = 0.0
-                        # Tangentenlaenge r / tan(Winkel/2) (Winkel zwischen den Nachbarsegmenten). Bis 2026-10-17
-                        # r * tan(...): nur bei 90 Grad gleich - an Fasen/Kegeln fand die Mittelpunktsuche dann keinen
+                        # Tangentenlaenge r / tan(Winkel/2) (Winkel zwischen den Nachbarsegmenten), nicht r * tan(...):
+                        # das waere nur bei 90 Grad gleich - an Fasen/Kegeln fand die Mittelpunktsuche dann keinen
                         # Kreis, der Radius fehlte stillschweigend; an Mikrosegmenten fing die grobe Toleranz einen
                         # falschen Mittelpunkt ein (rs274 "Zero-radius arc").
                         t = r / tan_half if r > 0.0 else 0.0
@@ -849,7 +866,7 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
                                                          arc_radius=r, arc_problem="zero_radius"))
 
             elif edge_kind in CHAMFER_KINDS and edge_size > 1e-9:
-                # Fase (seit 2026-10-18, Format 5): gleiche Schenkel `edge_size` in Werkstueckmass (Radius, Z) auf beiden
+                # Fase (ab Projektformat 5): gleiche Schenkel `edge_size` in Werkstueckmass (Radius, Z) auf beiden
                 # Nachbarsegmenten - an einer 90-Grad-Ecke 1 x 45 Grad: 1 mm radial (X-Durchmesser 2 mm), 1 mm axial.
                 p0, p1, p2 = pts[i - 1], pts[i], pts[i + 1]
                 u1, l1 = _norm(_v(_radial(p0), _radial(p1)))
@@ -872,7 +889,7 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
                     continue
 
             elif edge_kind == CHAMFER_LEGACY and edge_size > 1e-9:
-                # Fase aus Programmen vor Format 5 (bis 0.9.0/2026-10-17): Mass entlang der Segmente in Durchmesser-
+                # Fase aus Programmen vor Projektformat 5 (bis 0.9.0): Mass entlang der Segmente in Durchmesser-
                 # koordinaten - an der Stirn "1" = 0,5 mm radial x 1 mm axial. Unveraendert, damit alte Programme
                 # dieselbe Geometrie behalten; in der Oberflaeche als eigene Kantenart sichtbar.
                 p0, p1, p2 = pts[i - 1], pts[i], pts[i + 1]
@@ -892,7 +909,7 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
         cur = p_next
         segment_prim_bounds.append((seg_prim_start, len(prim)))
 
-    # Manuelle Freistiche (Konturmerkmal din_relief) sind DIN-76-1-Freistiche aus `din76_feature` (19I-4): das Segment
+    # Manuelle Freistiche (Konturmerkmal din_relief) sind DIN-76-1-Freistiche aus `din76_feature`: das Segment
     # ist die Gewindeoberflaeche, die Stirn sein Ende bzw. Anfang. Die Bauraumpruefung (`undercut_fit`) laeuft gegen
     # die Kontur VOR allen Freistichen; nur ein freigegebener Freistich wird eingefuegt, jedes andere Ergebnis steht in
     # `contour_relief_checks` (die Erzeugung lehnt ab, Vorschau und Programmpruefung melden es).
@@ -949,7 +966,7 @@ def build_contour_variants(params) -> Dict[str, List[Dict[str, object]]]:
             reliefs.append(relief)
 
     feature_primitives = [item for relief in reliefs for item in relief]
-    # Seit 19I-4 gibt es keinen manuell gestochenen Rechteck-Freistich mehr: jeder Freistich ist die DIN-76-Kontur und
+    # Es gibt keinen manuell gestochenen Rechteck-Freistich: jeder Freistich ist die DIN-76-Kontur und
     # Teil der Fertigkontur. Die Schluessel bleiben fuer die Erzeugung erhalten (leer bzw. gleich der Fertigkontur).
     return {
         "auto_feature_points": primitive_to_points(feature_primitives),

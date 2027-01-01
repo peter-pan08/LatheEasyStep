@@ -309,7 +309,7 @@
       <number>3</number>
      </property>
      <property name="maximum">
-      <number>20</number>
+      <number>99</number>
      </property>
     </widget>
    </item>
@@ -336,14 +336,27 @@
      </property>
     </widget>
    </item>
-   <item row="13" column="0">
+   <item row="13" column="0" colspan="2">
+    <widget class="QLabel" name="program_stock_info">
+     <property name="visible">
+      <bool>false</bool>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+     <property name="text">
+      <string />
+     </property>
+    </widget>
+   </item>
+   <item row="14" column="0">
     <widget class="QLabel" name="label_prog_retract_mode">
      <property name="text">
       <string>Rückzug</string>
      </property>
     </widget>
    </item>
-   <item row="13" column="1">
+   <item row="14" column="1">
     <widget class="QComboBox" name="program_retract_mode">
      <item>
       <property name="text">
@@ -362,7 +375,7 @@
      </item>
     </widget>
    </item>
-   <item row="14" column="0">
+   <item row="15" column="0">
     <widget class="QLabel" name="label_prog_xra">
      <property name="visible">
       <bool>false</bool>
@@ -372,7 +385,7 @@
      </property>
     </widget>
    </item>
-   <item row="14" column="1">
+   <item row="15" column="1">
     <layout class="QHBoxLayout" name="layout_prog_xra">
      <item>
       <widget class="QCheckBox" name="program_xra_absolute">
@@ -405,7 +418,7 @@
      </item>
     </layout>
    </item>
-   <item row="15" column="0">
+   <item row="16" column="0">
     <widget class="QLabel" name="label_prog_xri">
      <property name="visible">
       <bool>false</bool>
@@ -415,7 +428,7 @@
      </property>
     </widget>
    </item>
-   <item row="15" column="1">
+   <item row="16" column="1">
     <layout class="QHBoxLayout" name="layout_prog_xri">
      <item>
       <widget class="QCheckBox" name="program_xri_absolute">
@@ -448,7 +461,7 @@
      </item>
     </layout>
    </item>
-   <item row="16" column="0">
+   <item row="17" column="0">
     <widget class="QLabel" name="label_prog_zra">
      <property name="visible">
       <bool>false</bool>
@@ -458,7 +471,7 @@
      </property>
     </widget>
    </item>
-   <item row="16" column="1">
+   <item row="17" column="1">
     <layout class="QHBoxLayout" name="layout_prog_zra">
      <item>
       <widget class="QCheckBox" name="program_zra_absolute">
@@ -491,7 +504,7 @@
      </item>
     </layout>
    </item>
-   <item row="17" column="0">
+   <item row="18" column="0">
     <widget class="QLabel" name="label_prog_zri">
      <property name="visible">
       <bool>false</bool>
@@ -501,7 +514,7 @@
      </property>
     </widget>
    </item>
-   <item row="17" column="1">
+   <item row="18" column="1">
     <layout class="QHBoxLayout" name="layout_prog_zri">
      <item>
       <widget class="QCheckBox" name="program_zri_absolute">
@@ -534,14 +547,14 @@
      </item>
     </layout>
    </item>
-   <item row="18" column="0">
+   <item row="19" column="0">
     <widget class="QLabel" name="label_prog_xt">
      <property name="text">
       <string>Werkzeugwechsel XT (mm)</string>
      </property>
     </widget>
    </item>
-   <item row="18" column="1">
+   <item row="19" column="1">
     <layout class="QHBoxLayout" name="layout_prog_xt">
      <item>
       <widget class="QCheckBox" name="program_xt_absolute">
@@ -571,14 +584,14 @@
      </item>
     </layout>
    </item>
-   <item row="19" column="0">
+   <item row="20" column="0">
     <widget class="QLabel" name="label_prog_zt">
      <property name="text">
       <string>Werkzeugwechsel ZT (mm)</string>
      </property>
     </widget>
    </item>
-   <item row="19" column="1">
+   <item row="20" column="1">
     <layout class="QHBoxLayout" name="layout_prog_zt">
      <item>
       <widget class="QCheckBox" name="program_zt_absolute">
@@ -608,7 +621,7 @@
      </item>
     </layout>
    </item>
-   <item row="20" column="0" colspan="2">
+   <item row="21" column="0" colspan="2">
     <widget class="QLabel" name="label_retract_hint">
      <property name="styleSheet">
       <string>color: gray; font-size: 10px;</string>
@@ -621,14 +634,14 @@
      </property>
     </widget>
    </item>
-   <item row="21" column="0">
+   <item row="22" column="0">
     <widget class="QLabel" name="label_prog_sc">
      <property name="text">
       <string>Sicherheitsabstand SC (mm)</string>
      </property>
     </widget>
    </item>
-   <item row="21" column="1">
+   <item row="22" column="1">
     <widget class="QDoubleSpinBox" name="program_sc">
      <property name="suffix">
       <string> mm</string>
@@ -641,33 +654,7 @@
      </property>
     </widget>
    </item>
-   <item row="22" column="0">
-    <widget class="QLabel" name="label_prog_s1">
-     <property name="visible">
-      <bool>true</bool>
-     </property>
-     <property name="text">
-      <string>max. Drehzahl S1 (U/min)</string>
-     </property>
-    </widget>
-   </item>
-   <item row="22" column="1">
-    <widget class="QDoubleSpinBox" name="program_s1">
-     <property name="visible">
-      <bool>true</bool>
-     </property>
-     <property name="suffix">
-      <string> U/min</string>
-     </property>
-     <property name="maximum">
-      <double>30000.000000000000000</double>
-     </property>
-     <property name="value">
-      <double>1500.000000000000000</double>
-     </property>
-    </widget>
-   </item>
-   <item row="23" column="0">
+   <item row="24" column="0">
     <widget class="QLabel" name="label_prog_s3">
      <property name="visible">
       <bool>false</bool>
@@ -677,7 +664,7 @@
      </property>
     </widget>
    </item>
-   <item row="23" column="1">
+   <item row="24" column="1">
     <widget class="QDoubleSpinBox" name="program_s3">
      <property name="visible">
       <bool>false</bool>
@@ -693,31 +680,31 @@
      </property>
     </widget>
    </item>
-   <item row="24" column="0">
+   <item row="25" column="0">
     <widget class="QCheckBox" name="program_has_subspindle">
      <property name="text">
       <string>Gegenspindel vorhanden</string>
      </property>
     </widget>
    </item>
-   <item row="25" column="0">
+   <item row="26" column="0">
     <widget class="QLabel" name="label_prog_name">
      <property name="text">
       <string>Programmname</string>
      </property>
     </widget>
    </item>
-   <item row="25" column="1">
+   <item row="26" column="1">
     <widget class="QLineEdit" name="program_name" />
    </item>
-   <item row="26" column="0">
+   <item row="27" column="0">
     <widget class="QLabel" name="label_prog_chuck_size">
      <property name="text">
       <string>Spannfutter</string>
      </property>
     </widget>
    </item>
-   <item row="26" column="1">
+   <item row="27" column="1">
     <widget class="QComboBox" name="program_chuck_size">
      <item>
       <property name="text">
@@ -756,14 +743,14 @@
      </item>
     </widget>
    </item>
-   <item row="27" column="0">
+   <item row="28" column="0">
     <widget class="QLabel" name="label_prog_chuck_part_type">
      <property name="text">
       <string>Werkstücktyp</string>
      </property>
     </widget>
    </item>
-   <item row="27" column="1">
+   <item row="28" column="1">
     <widget class="QComboBox" name="program_chuck_part_type">
      <item>
       <property name="text">
@@ -777,14 +764,14 @@
      </item>
     </widget>
    </item>
-   <item row="28" column="0">
+   <item row="29" column="0">
     <widget class="QLabel" name="label_prog_chuck_grip_mode">
      <property name="text">
       <string>Spannart</string>
      </property>
     </widget>
    </item>
-   <item row="28" column="1">
+   <item row="29" column="1">
     <widget class="QComboBox" name="program_chuck_grip_mode">
      <item>
       <property name="text">
@@ -798,14 +785,14 @@
      </item>
     </widget>
    </item>
-   <item row="29" column="0">
+   <item row="30" column="0">
     <widget class="QLabel" name="label_prog_chuck_profile">
      <property name="text">
       <string>Spannprofil</string>
      </property>
     </widget>
    </item>
-   <item row="29" column="1">
+   <item row="30" column="1">
     <widget class="QComboBox" name="program_chuck_profile">
      <item>
       <property name="text">
@@ -824,14 +811,14 @@
      </item>
     </widget>
    </item>
-   <item row="30" column="0">
+   <item row="31" column="0">
     <widget class="QLabel" name="label_prog_chuck_x_min">
      <property name="text">
       <string>No-Go X min (mm)</string>
      </property>
     </widget>
    </item>
-   <item row="30" column="1">
+   <item row="31" column="1">
     <widget class="QDoubleSpinBox" name="program_chuck_x_min">
      <property name="suffix">
       <string> mm</string>
@@ -844,14 +831,14 @@
      </property>
     </widget>
    </item>
-   <item row="31" column="0">
+   <item row="32" column="0">
     <widget class="QLabel" name="label_prog_chuck_x_max">
      <property name="text">
       <string>No-Go X max (mm)</string>
      </property>
     </widget>
    </item>
-   <item row="31" column="1">
+   <item row="32" column="1">
     <widget class="QDoubleSpinBox" name="program_chuck_x_max">
      <property name="suffix">
       <string> mm</string>
@@ -864,14 +851,14 @@
      </property>
     </widget>
    </item>
-   <item row="32" column="0">
+   <item row="33" column="0">
     <widget class="QLabel" name="label_prog_chuck_z_limit">
      <property name="text">
       <string>No-Go Z Grenze (mm)</string>
      </property>
     </widget>
    </item>
-   <item row="32" column="1">
+   <item row="33" column="1">
     <widget class="QDoubleSpinBox" name="program_chuck_z_limit">
      <property name="suffix">
       <string> mm</string>
@@ -884,14 +871,14 @@
      </property>
     </widget>
    </item>
-   <item row="33" column="0">
+   <item row="34" column="0">
     <widget class="QLabel" name="label_tool_table_path">
      <property name="text">
       <string>Tooltabelle</string>
      </property>
     </widget>
    </item>
-   <item row="33" column="1">
+   <item row="34" column="1">
     <layout class="QHBoxLayout" name="horizontalLayoutTool">
      <item>
       <widget class="QLineEdit" name="tool_table_path">
@@ -912,7 +899,7 @@
      </item>
     </layout>
    </item>
-   <item row="34" column="2">
+   <item row="35" column="2">
     <widget class="QLabel" name="tool_table_status">
      <property name="visible">
       <bool>false</bool>
@@ -922,14 +909,14 @@
      </property>
     </widget>
    </item>
-   <item row="35" column="0">
+   <item row="36" column="0">
     <widget class="QLabel" name="label_tool_preview_x_direction">
      <property name="text">
       <string>Werkzeugvorschau X-Richtung</string>
      </property>
     </widget>
    </item>
-   <item row="35" column="1">
+   <item row="36" column="1">
     <widget class="QComboBox" name="tool_preview_x_direction">
      <property name="toolTip">
       <string>X-Richtung der Werkzeugvorschau (nur Anzeige, keine Maschinenkoordinaten)</string>
@@ -946,14 +933,14 @@
      </item>
     </widget>
    </item>
-   <item row="36" column="0">
+   <item row="37" column="0">
     <widget class="QLabel" name="label_prog_machine_profile">
      <property name="text">
       <string>Futterprofil (Voreinstellung)</string>
      </property>
     </widget>
    </item>
-   <item row="36" column="1">
+   <item row="37" column="1">
     <widget class="QComboBox" name="program_machine_profile">
      <item>
       <property name="text">

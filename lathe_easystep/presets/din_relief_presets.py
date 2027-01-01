@@ -1,8 +1,8 @@
 """Gewindegroessen fuer das Konturmerkmal "DIN-Freistich" (Auswahlliste und Regelsteigung).
 
-Seit 19I-4 enthaelt dieses Modul KEINE Freistichmasse mehr: die Geometrie des DIN-76-1-Freistichs kommt ausschliesslich
-aus `undercut_feature.din76_feature` (Tabellen in `din76_undercut`). Die frueheren Rechteck-Presets (Breite/Tiefe/Uebergang)
-und die zweite Maßtabelle sind entfernt; hier steht nur die Zuordnung "Gewindegroesse -> Nenndurchmesser und Steigung" aus
+Dieses Modul enthaelt KEINE Freistichmasse: die Geometrie des DIN-76-1-Freistichs kommt ausschliesslich
+aus `undercut_feature.din76_feature` (Tabellen in `din76_undercut`). Rechteck-Presets (Breite/Tiefe/Uebergang)
+und eine zweite Maßtabelle gibt es nicht; hier steht nur die Zuordnung "Gewindegroesse -> Nenndurchmesser und Steigung" aus
 den Gewinde-Presets (`thread_presets.METRIC_THREAD_PRESETS`).
 """
 from __future__ import annotations
